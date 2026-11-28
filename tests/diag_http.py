@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.llm.prompts import extraction_messages
 
-URL = "http://10.10.10.2:8011/v1/chat/completions"
+URL = "http://100.85.184.30:8000/v1/chat/completions"
 HEADERS = {"Authorization": "Bearer vllm"}
 
 

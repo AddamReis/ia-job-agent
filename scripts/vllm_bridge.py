@@ -248,19 +248,20 @@ class Handler(BaseHTTPRequestHandler):
                 }
             )
         if path == "/__bridge/status":
-            with _lock:
-                running = _process is not None and _process.poll() is None
-                remaining = max(0.0, IDLE_SECONDS - (time.monotonic() - _last_activity))
-                payload = {
-                    "name": NAME,
-                    "model": SERVED,
-                    "running": running or _upstream_alive(),
-                    "pid": _process.pid if _process is not None else None,
-                    "inflight": _inflight,
-                    "idle_seconds": IDLE_SECONDS,
-                    "hibernate_in": round(remaining, 1),
-                    "last_error": _last_error,
-                }
+            # Nao usa _lock: o wake mantem o lock por minutos e o status
+            # precisa continuar respondendo durante esse periodo.
+            running = _process is not None and _process.poll() is None
+            remaining = max(0.0, IDLE_SECONDS - (time.monotonic() - _last_activity))
+            payload = {
+                "name": NAME,
+                "model": SERVED,
+                "running": running or _upstream_alive(),
+                "pid": _process.pid if _process is not None else None,
+                "inflight": _inflight,
+                "idle_seconds": IDLE_SECONDS,
+                "hibernate_in": round(remaining, 1),
+                "last_error": _last_error,
+            }
             return self._send_json(payload)
         if path == "/__bridge/start":
             if not self._authorized():

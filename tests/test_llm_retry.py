@@ -34,7 +34,7 @@ def _router(monkeypatch: pytest.MonkeyPatch, failures: int) -> tuple[LLMRouter, 
                     "primary": "dgx",
                     "max_retries": 2,
                     "providers": {
-                        "dgx": ProviderConfig(base_url="http://10.10.10.2:8011/v1", model="qwen")
+                        "dgx": ProviderConfig(base_url="http://100.85.184.30:8000/v1", model="qwen")
                     },
                 }
             )
@@ -80,9 +80,9 @@ def test_named_router_uses_only_the_requested_dgx_provider(
                     "primary": "dgx",
                     "runner": "dgx_runner",
                     "providers": {
-                        "dgx": ProviderConfig(base_url="http://10.10.10.2:8011/v1", model="27b"),
+                        "dgx": ProviderConfig(base_url="http://100.85.184.30:8000/v1", model="27b"),
                         "dgx_runner": ProviderConfig(
-                            base_url="http://10.10.10.2:8012/v1", model="moe"
+                            base_url="http://100.85.184.30:8000/v1", model="moe"
                         ),
                     },
                 }

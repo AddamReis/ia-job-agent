@@ -19,7 +19,7 @@ docker compose --env-file .env -f deploy/postgres.yaml -f deploy/discovery.yaml 
 ## Postgres no Spark ( fonte do DBeaver )
 
 O discovery passou a gravar em Postgres no DGX Spark. Assim o DBeaver do notebook
-acessa ao vivo por `jdbc:postgresql://10.10.10.2:5433/jobs` (a porta 5432 já
+acessa ao vivo por `jdbc:postgresql://100.85.184.30:5433/jobs` (a porta 5432 já
 pertence ao Postgres do projeto Conecta Paraguai no mesmo Spark). O SQLite antigo
 (`data/agent.db`) continua no disco do Spark apenas como origem da migração.
 
@@ -76,12 +76,12 @@ Postgres, troque `--target` por `postgresql+psycopg://user:pass@host:5432/jobs`.
 
 Nova conexão PostgreSQL:
 
-- **Servidor**: `10.10.10.2`
+- **Servidor**: `100.85.184.30` (Tailscale: `dgx-spark`)
 - **Porta**: `5433`
 - **Banco**: `jobs`
 - **Usuário**: `jobs`
 - **Senha**: a mesma de `POSTGRES_PASSWORD` no `.env` do Spark
-- **URL JDBC**: `jdbc:postgresql://10.10.10.2:5433/jobs`
+- **URL JDBC**: `jdbc:postgresql://100.85.184.30:5433/jobs`
 
 Driver: PostgreSQL (padrão do DBeaver, `postgres-jdbc`). Depois de conectar,
 a tabela `job_opportunities` deve mostrar as vagas (ex.: 414 após a cópia).
@@ -101,7 +101,7 @@ Edições feitas pelo operador no JSON do portal **nunca** são sobrescritas.
 ## CI/CD
 
 `.github/workflows/deploy-discovery.yml` atualiza o robô no DGX Spark a cada push
-em `main`. Como o Spark está na LAN (10.10.10.2), o job usa um **runner
+em `main`. Como o Spark é alcançado por Tailscale (dgx-spark / 100.85.184.30), o job usa um **runner
 self-hosted** (`dgx-spark`, instalado em `~/actions-runner`), não um runner
 hospedado. O workflow sincroniza o código com `rsync` preservando `data/` e
 `.env`, e roda

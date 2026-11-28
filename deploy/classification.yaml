@@ -12,7 +12,7 @@ services:
     environment:
       TZ: America/Sao_Paulo
       # Endpoint do Qwen no mesmo servidor; sem fallback.
-      LLM_BASE_URL: http://10.10.10.2:8011/v1
+      LLM_BASE_URL: http://100.85.184.30:8000/v1
     volumes:
       - ../data:/app/data
       - ../config:/app/config:ro

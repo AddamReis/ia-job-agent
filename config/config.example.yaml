@@ -5,8 +5,8 @@ app:
 
 llm:
   # Somente o DGX. Nenhum LM Studio/Ollama/fallback nesta máquina.
-  # Apply/respostas usam o 27B; runner (classificação, elegibilidade e
-  # supressão) usa o 8B. Ambos são bridges on-demand, então o timeout cobre o wake.
+  # Apply/respostas usam o nome lógico `primary` (27B); runner (classificação,
+  # elegibilidade e supressão) usa `runner` (8B). O gateway :8000 cuida do wake.
   primary: "dgx"
   runner: "dgx_runner"
   fallback: null
@@ -16,14 +16,14 @@ llm:
   providers:
     dgx:
       type: "openai_compatible"
-      base_url: "http://10.10.10.2:8011/v1"
-      model: "qwen3.8-27b-nvfp4"
+      base_url: "http://100.85.184.30:8000/v1"
+      model: "primary"
       api_key: "vllm"
       timeout_seconds: 900
     dgx_runner:
       type: "openai_compatible"
-      base_url: "http://10.10.10.2:8012/v1"
-      model: "qwen3-8b-nvfp4"
+      base_url: "http://100.85.184.30:8000/v1"
+      model: "runner"
       api_key: "vllm"
       timeout_seconds: 900
 

@@ -133,7 +133,7 @@ o perfil/cookies existentes — nunca criam perfil, exportam cookies, maximizam 
 Se o CDP não responder em `cdp_wait_seconds` (padrão 1800s), nenhuma vaga é alterada.
 
 ```powershell
-$env:AI_JOB_DATABASE_URL = 'postgresql+psycopg://jobs:<senha>@10.10.10.2:5433/jobs'
+$env:AI_JOB_DATABASE_URL = 'postgresql+psycopg://jobs:<senha>@100.85.184.30:5433/jobs'
 # Necessário: consome a autorização da PWA e faz preparar + enviar no Chrome logado.
 .\.venv\Scripts\python -m src.cli apply-submit-serve --interval 30
 # Opcional: apenas preenche/forma o PENDING_APPROVAL para revisão prévia das respostas.
@@ -167,17 +167,21 @@ das abas acompanham o texto digitado. A API correspondente é
 - **ADB + Appium/UiAutomator2**: usados **somente no celular**, para descobrir o botão de Easy
   Apply e aplicar na vaga aprovada, abrindo a URL pública `https://www.linkedin.com/jobs/view/<id>`.
   Nunca são usados como fonte de descoberta (`browser.fallback_to_android: false`).
-- **LLM**: somente dois endpoints locais na DGX Spark, ambos via API compatível com OpenAI,
-  com `api_key: vllm` e timeout 900s (cobre o wake do modelo). `llm.primary` (`dgx`, `http://10.10.10.2:8011/v1`)
-  usa o denso `qwen3.8-27b-nvfp4` para Apply/respostas e desenvolvimento; `llm.runner`
-  (`dgx_runner`, `http://10.10.10.2:8012/v1`) usa o `qwen3-8b-nvfp4` (8B NVFP4/modelopt)
-  para extração, elegibilidade, supressão e classificação. Ambos os endpoints são
-  bridges on-demand (`scripts/vllm_bridge.py`): o vLLM real só é carregado na primeira
-  requisição e hibernado após 2h sem uso no 27B e 1h no 8B — a primeira chamada após
-  dormir é mais lenta. `scripts/start_vllm_bridges.sh` sobe os dois bridges.
-  `llm.fallback: null`: nunca há
-  Ollama, LM Studio ou API paga. O modo "thinking" do Qwen3 é desligado
-  (`enable_thinking=false`) para evitar respostas presas.
+- **LLM**: somente modelos locais na DGX Spark, via API compatível com OpenAI,
+  com `api_key: vllm` e timeout 900s (cobre o wake). Todo app aponta para o
+  **gateway único** `http://100.85.184.30:8000/v1` (ou `http://dgx-spark:8000/v1`
+  pelo Tailscale) e usa nomes lógicos: `llm.primary` (`dgx`, modelo `primary`)
+  para Apply/respostas e desenvolvimento; `llm.runner` (`dgx_runner`, modelo
+  `runner`) para extração, elegibilidade, supressão e classificação. O gateway
+  (`scripts/model_gateway.py`) resolve aliases lógicos, consulta o estado do
+  bridge, acorda o modelo se necessário e só então encaminha a requisição. Atrás dele, os bridges on-demand
+  (`scripts/vllm_bridge.py`) carregam o vLLM na primeira chamada e hibernam
+  após 2h (27B `qwen3.8-27b-nvfp4`) ou 1h (8B `qwen3-8b-nvfp4` NVFP4/modelopt).
+  `GET /__gateway/status` mostra o estado dos dois alvos; `POST /__gateway/wake`
+  acorda explicitamente. `scripts/start_vllm_bridges.sh` sobe bridges, gateway
+  e o forwarder da PWA no IP do Tailscale (`http://dgx-spark:8765`, sem SSH).
+  `llm.fallback: null`: nunca há Ollama, LM Studio ou API paga. O modo "thinking"
+  do Qwen3 é desligado (`enable_thinking=false`) para evitar respostas presas.
 - **Perfil como fonte de verdade**: `CandidateProfile` derivado do CV real
   (`Addam dos Reis Oliveira - Software Engineer.pdf`, 11/11/2026). Toda resposta carrega origem;
   sem evidência, o campo vira `REQUIRES_HUMAN_ACTION`.

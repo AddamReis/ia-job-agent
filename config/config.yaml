@@ -5,9 +5,10 @@ app:
 
 llm:
   # Somente LLMs locais do DGX. Sem LM Studio/Ollama nesta maquina.
-  # Apply/respostas/desenvolvimento usam o 27B denso; runner (classificacao,
-  # elegibilidade e supressao) usa o 8B em :8012. Ambos os endpoints sao bridges
-  # on-demand (2h/1h de inatividade), entao o timeout cobre o tempo de wake.
+  # Apply/respostas/desenvolvimento usam o nome logico `primary` (27B denso);
+  # runner (classificacao, elegibilidade e supressao) usa `runner` (8B NVFP4).
+  # Ambos passam pelo gateway unico :8000, que valida estado, acorda o modelo
+  # e encaminha ao bridge correto. O timeout cobre o tempo de wake.
   # Nunca ha fallback externo.
   primary: "dgx"
   runner: "dgx_runner"
@@ -18,14 +19,14 @@ llm:
   providers:
     dgx:
       type: "openai_compatible"
-      base_url: "http://10.10.10.2:8011/v1"
-      model: "qwen3.8-27b-nvfp4"
+      base_url: "http://100.85.184.30:8000/v1"
+      model: "primary"
       api_key: "vllm"
       timeout_seconds: 900
     dgx_runner:
       type: "openai_compatible"
-      base_url: "http://10.10.10.2:8012/v1"
-      model: "qwen3-8b-nvfp4"
+      base_url: "http://100.85.184.30:8000/v1"
+      model: "runner"
       api_key: "vllm"
       timeout_seconds: 900
 

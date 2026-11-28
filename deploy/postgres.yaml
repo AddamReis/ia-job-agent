@@ -1,5 +1,5 @@
 # Banco relacional do discovery-agent no DGX Spark.
-# Acesso do DBeaver: jdbc:postgresql://10.10.10.2:5433/jobs
+# Acesso do DBeaver: jdbc:postgresql://100.85.184.30:5433/jobs
 services:
   postgres:
     image: postgres:16-alpine
