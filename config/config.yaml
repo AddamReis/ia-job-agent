@@ -5,9 +5,12 @@ app:
 
 llm:
   # Somente LLMs locais do DGX. Sem LM Studio/Ollama nesta maquina.
-  # Apply e runners usam o provider DGX ativo; nunca ha fallback externo.
+  # Apply/respostas/desenvolvimento usam o 27B denso; runner (classificacao,
+  # elegibilidade e supressao) usa o 8B em :8012. Ambos os endpoints sao bridges
+  # on-demand (2h/1h de inatividade), entao o timeout cobre o tempo de wake.
+  # Nunca ha fallback externo.
   primary: "dgx"
-  runner: "dgx"
+  runner: "dgx_runner"
   fallback: null
   temperature: 0.1
   max_retries: 2
@@ -18,13 +21,13 @@ llm:
       base_url: "http://10.10.10.2:8011/v1"
       model: "qwen3.8-27b-nvfp4"
       api_key: "vllm"
-      timeout_seconds: 300
+      timeout_seconds: 900
     dgx_runner:
       type: "openai_compatible"
       base_url: "http://10.10.10.2:8012/v1"
-      model: "qwen36_nvfp4"
+      model: "qwen3-8b-nvfp4"
       api_key: "vllm"
-      timeout_seconds: 300
+      timeout_seconds: 900
 
 device:
   adb_path: "C:\\Users\\addam\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe"

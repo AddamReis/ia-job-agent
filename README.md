@@ -168,10 +168,14 @@ das abas acompanham o texto digitado. A API correspondente é
   Apply e aplicar na vaga aprovada, abrindo a URL pública `https://www.linkedin.com/jobs/view/<id>`.
   Nunca são usados como fonte de descoberta (`browser.fallback_to_android: false`).
 - **LLM**: somente dois endpoints locais na DGX Spark, ambos via API compatível com OpenAI,
-  com `api_key: vllm` e timeout 300s. `llm.primary` (`dgx`, `http://10.10.10.2:8011/v1`)
+  com `api_key: vllm` e timeout 900s (cobre o wake do modelo). `llm.primary` (`dgx`, `http://10.10.10.2:8011/v1`)
   usa o denso `qwen3.8-27b-nvfp4` para Apply/respostas e desenvolvimento; `llm.runner`
-  (`dgx_runner`, `http://10.10.10.2:8012/v1`) usa o MoE NVFP4 menor `qwen36_nvfp4` para
-  extração, elegibilidade, supressão e classificação. `llm.fallback: null`: nunca há
+  (`dgx_runner`, `http://10.10.10.2:8012/v1`) usa o `qwen3-8b-nvfp4` (8B NVFP4/modelopt)
+  para extração, elegibilidade, supressão e classificação. Ambos os endpoints são
+  bridges on-demand (`scripts/vllm_bridge.py`): o vLLM real só é carregado na primeira
+  requisição e hibernado após 2h sem uso no 27B e 1h no 8B — a primeira chamada após
+  dormir é mais lenta. `scripts/start_vllm_bridges.sh` sobe os dois bridges.
+  `llm.fallback: null`: nunca há
   Ollama, LM Studio ou API paga. O modo "thinking" do Qwen3 é desligado
   (`enable_thinking=false`) para evitar respostas presas.
 - **Perfil como fonte de verdade**: `CandidateProfile` derivado do CV real
