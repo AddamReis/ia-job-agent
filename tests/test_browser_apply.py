@@ -2233,3 +2233,63 @@ def test_required_field_state_reconhece_cv_ja_anexado(
     assert required_field_state(Page(), "cv.pdf") == [
         {"id": "_systemfield_resume", "filled": True, "error": ""}
     ]
+
+
+def test_resolve_local_reconhece_salario_bruto_do_perfil() -> None:
+    perfil = CandidateProfile(expectations={"salary": "A combinar"})
+    campo = FormField(
+        label="Desired gross salary",
+        field_type="text",
+        nearby_text="In your LOCAL CURRENCY, what is your desired gross salary?",
+        required=True,
+    )
+    valor, origem, precisa_humano, _categoria = resolve_local(campo, perfil, Settings())
+    assert valor == "A combinar"
+    assert origem == "profile.expectations.salary"
+    assert precisa_humano is False
+
+
+def test_resolve_local_single_radio_source_usa_rotulo_da_opcao() -> None:
+    perfil = CandidateProfile(
+        personal=PersonalInfo(linkedin="https://www.linkedin.com/in/addamreis"),
+        answer_rules=[
+            AnswerRule(match=r"how did you hear", value="LinkedIn", category="general")
+        ],
+    )
+    campo = FormField(
+        label="Social media (LinkedIn, Instagram, X, etc)",
+        field_type="radio",
+        nearby_text="How did you hear about ElevenLabs?",
+        options=[],
+        required=False,
+    )
+    valor, origem, precisa_humano, _categoria = resolve_local(campo, perfil, Settings())
+    assert valor == "Social media (LinkedIn, Instagram, X, etc)"
+    assert origem == "profile.answer_rules:opcao_visivel"
+    assert precisa_humano is False
+
+
+def test_resolve_local_single_radio_availability_escolhe_apenas_prazo_curto() -> None:
+    perfil = CandidateProfile(expectations={"availability": "Imediata"})
+    curto = FormField(
+        label="up to 4 weeks",
+        field_type="radio",
+        nearby_text="When can you start?",
+        options=[],
+        required=False,
+    )
+    longo = FormField(
+        label="5 8 weeks",
+        field_type="radio",
+        nearby_text="When can you start?",
+        options=[],
+        required=False,
+    )
+    valor, _origem, precisa_humano, _categoria = resolve_local(curto, perfil, Settings())
+    assert valor == "up to 4 weeks"
+    assert precisa_humano is False
+    valor_longo, _origem_longo, precisa_longo, _categoria_longo = resolve_local(
+        longo, perfil, Settings()
+    )
+    assert valor_longo == ""
+    assert precisa_longo is True

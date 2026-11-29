@@ -65,9 +65,11 @@ _SENSITIVE = re.compile(
 )
 
 _SALARY_FIELD = re.compile(
-    r"desired salary|sal[aá]rio deseado|salario deseado|csalary|"
+    r"desired (?:gross |net )?salary|gross salary|net salary|"
+    r"sal[aá]rio deseado|salario deseado|csalary|"
     r"salary expectation|expected salary|pretens[aã]o salarial|"
-    r"expectativa salarial|sal[aá]rio pretendido|salarial|remunera[cç][aã]o",
+    r"expectativa salarial|sal[aá]rio pretendido|salarial|remunera[cç][aã]o|"
+    r"compensation expectation",
     re.IGNORECASE,
 )
 
@@ -275,7 +277,11 @@ def _availability_choice(
     if field.field_type not in {"radio", "select", "checkbox"}:
         return None
     opcoes = [str(item).strip() for item in field.options if str(item).strip()]
-    if len(opcoes) <= 1:
+    if not opcoes and field.field_type == "radio" and str(field.label or "").strip():
+        # Formulários como Ashby expõem cada radio como um campo separado; o
+        # rótulo do próprio radio é a opção disponível.
+        opcoes = [str(field.label).strip()]
+    if not opcoes:
         return None
     contexto = " ".join(
         filter(None, [str(field.label or ""), str(field.nearby_text or "")])
@@ -291,6 +297,20 @@ def _availability_choice(
             return (opcao, "profile.expectations.availability:opcao_imediata")
 
     if not _IMMEDIATE_ANSWER.search(disponibilidade):
+        return None
+
+    if len(opcoes) == 1:
+        # Cada radio é um campo: só a opção de menor prazo deve ser marcada.
+        if re.search(
+            r"up to 4 weeks|within 4 weeks|4 weeks or less|up to 1 month|"
+            r"1 month or less|\bnow\b",
+            opcoes[0],
+            re.I,
+        ):
+            return (
+                opcoes[0],
+                "profile.expectations.availability:opcao_mais_proxima",
+            )
         return None
 
     # "up to 4 weeks" (28 dias) vem antes de "5-8 weeks" (35 dias) e de
@@ -332,7 +352,9 @@ def _choice_from_answer_rules(
     if field.field_type not in {"radio", "select", "checkbox"}:
         return None
     opcoes = [str(item).strip() for item in field.options if str(item).strip()]
-    if len(opcoes) <= 1:
+    if not opcoes and field.field_type == "radio" and str(field.label or "").strip():
+        opcoes = [str(field.label).strip()]
+    if not opcoes:
         return None
     contexto = " ".join(
         filter(None, [field.signature(), str(field.nearby_text or "")])
