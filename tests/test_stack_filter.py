@@ -6,6 +6,7 @@ from src.shared.stack_filter import (
     mentions_dotnet,
     mentions_frontend,
     mentions_java,
+    non_dotnet_core_signal,
 )
 
 
@@ -62,3 +63,23 @@ def test_dotnet_titles_are_protected() -> None:
     assert not is_off_stack_title("Senior .NET Developer, React front end")
     assert not is_off_stack_title("Full Stack Developer (ReactJS + .NET C# WebAPI)")
     assert not is_off_stack_title("C# Engineer with Vue.js")
+
+
+def test_non_dotnet_core_signal_only_fires_before_dotnet() -> None:
+    """Linguagem principal reprova; a mesma linguagem após .NET é complemento."""
+    assert non_dotnet_core_signal("Full Stack Developer (Python)") == "Python"
+    assert non_dotnet_core_signal("Senior Java Developer") == "Java"
+    assert non_dotnet_core_signal("Senior JavaScript Developer") == "JavaScript"
+    assert non_dotnet_core_signal("TypeScript Engineer") == "TypeScript"
+    assert non_dotnet_core_signal("Node.js Engineer") == "Node.js"
+    assert non_dotnet_core_signal("Go Backend Engineer") == "Go"
+    assert non_dotnet_core_signal("Python Developer (.NET integration)") == "Python"
+    assert non_dotnet_core_signal("Senior .NET Engineer") is None
+    assert (
+        non_dotnet_core_signal("Senior .NET Developer with Python integration")
+        is None
+    )
+    assert (
+        non_dotnet_core_signal("Full Stack Developer (ReactJS + .NET C# WebAPI)")
+        is None
+    )

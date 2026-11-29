@@ -36,6 +36,7 @@ from ..shared.stack_filter import (
     mentions_dotnet,
     mentions_frontend,
     mentions_java,
+    non_dotnet_core_signal,
 )
 from ..execution.web.linkedin_public import is_remote_public
 from ..storage.database import Repository
@@ -330,27 +331,102 @@ def _core_matches(
     )
 
 
+def _non_dotnet_core_reason(label: str) -> str:
+    """Veto que descreve só o exigido pela vaga, nunca o perfil do candidato."""
+    if mentions_java(label):
+        return "A vaga exige Java como linguagem principal (core), sem C#/.NET."
+    return f"A vaga exige {label} como linguagem principal (core), sem C#/.NET."
+
+
+def _dotnet_alternative_in_title(title: str, core_language: str, fit: str) -> bool:
+    """C# listado como alternativa ("TypeScript/Python/C#") não é complemento.
+
+    Nesse caso o candidato atende pela própria especialização: o analista
+    confirmou C# como core e a vaga aceita explicitamente uma das opções.
+    "Python Developer (C# integration)" NÃO se enquadra — C# é só integração.
+    """
+    if not (mentions_dotnet(title) and mentions_dotnet(core_language)):
+        return False
+    if fit not in {"aligned", "complementary"}:
+        return False
+    return bool(
+        re.search(r"(?:/|,|\bor\b)\s*(?:c\s*#|\.net|csharp)(?!\w)", title, re.IGNORECASE)
+    )
+
+
 def stack_mismatch_reason(
     job: "JobOpportunity",
     facts: "ExtractedJobFacts",
     assessment: "JobFitAssessment | None",
 ) -> str | None:
-    """Veto semântico de core: Java/FrontEnd/AI focados reprovam; .NET protege.
+    """Veto de linguagem core: somente C#/.NET é a especialização do perfil.
 
-    O score não participa: é o core da vaga que não bate com a especialização.
-    Se .NET/C# é o core, Java/React/AI citados como complemento não geram veto —
-    nem quando o analista marcou 'misaligned' por engano. No título, porém, o
-    que aparece primeiro define a função principal: 'AI Engineer (.NET)' é
-    focada em AI, enquanto 'Senior .NET Engineer with AI integration' não é.
+    O que vem PRIMEIRO no título (ou no ``core_language``) define a linguagem
+    principal. Python/Java/JS/Go como core reprovam; os mesmos termos depois
+    de um .NET explícito são complemento e não atrapalham a aprovação.
+
+    Os campos fortes são avaliados ANTES do ``core_stack``: o LLM pode alucinar
+    ``core_stack[0] == "C#"`` numa vaga "Full Stack Developer (Python)" e esse
+    erro não pode virar aprovação. O score nunca participa do veto.
     """
     if assessment is None:
         return None
-    # AI no título vem antes da proteção .NET: o prefixo indica a função.
-    if is_ai_focused(job.title or ""):
+    title = job.title or ""
+    core_language = (assessment.core_language or "").strip()
+
+    # Título: sinal mais forte, avaliado antes de qualquer proteção do core_stack.
+    if is_ai_focused(title):
         return (
             "A vaga é focada em Inteligência Artificial/ML como função principal "
             "do título, sem C#/.NET como core."
         )
+    title_core = non_dotnet_core_signal(title)
+    if title_core and not _dotnet_alternative_in_title(
+        title, core_language, assessment.language_fit
+    ):
+        # Quando o analista nomeou a linguagem, mantém o rótulo completo dele
+        # (ex.: "Node.js/TypeScript" em vez de só "Node.js").
+        label = (
+            core_language
+            if core_language and non_dotnet_core_signal(core_language)
+            else title_core
+        )
+        return _non_dotnet_core_reason(label)
+    if mentions_dotnet(title):
+        return None
+    if mentions_java(title):
+        return "A vaga exige Java como linguagem principal (core), sem C#/.NET."
+    if mentions_frontend(title):
+        return (
+            "A vaga é focada em FrontEnd (React/Angular/Vue/UI como core), "
+            "sem C#/.NET."
+        )
+    if mentions_ai(title):
+        return "A vaga é focada em Inteligência Artificial/ML (core), sem C#/.NET."
+
+    # core_language declarado pelo analista, quando o título não decidiu.
+    # "Polyglot (Python, JavaScript, Java, C#)" com C# aceito é caso legítimo.
+    polyglot_with_dotnet = (
+        "polyglot" in core_language.lower()
+        and mentions_dotnet(core_language)
+        and assessment.language_fit in {"aligned", "complementary"}
+    )
+    if not polyglot_with_dotnet:
+        language_core = non_dotnet_core_signal(core_language)
+        if language_core:
+            return _non_dotnet_core_reason(core_language or language_core)
+        if mentions_dotnet(core_language):
+            return None
+        if mentions_java(core_language):
+            return "A vaga exige Java como linguagem principal (core), sem C#/.NET."
+        if mentions_frontend(core_language):
+            return (
+                "A vaga é focada em FrontEnd (React/Angular/Vue/UI como core), "
+                "sem C#/.NET."
+            )
+        if mentions_ai(core_language):
+            return "A vaga é focada em Inteligência Artificial/ML (core), sem C#/.NET."
+
     explicit_dotnet, required_dotnet = _dotnet_core_signals(job, facts, assessment)
     if explicit_dotnet:
         return None
@@ -378,6 +454,10 @@ def stack_mismatch_reason(
         )
     if any(mentions_ai(str(skill)) for skill in facts.required_skills):
         return "A vaga exige Inteligência Artificial/ML como core, sem C#/.NET."
+    for skill in facts.required_skills:
+        weak_core = non_dotnet_core_signal(str(skill))
+        if weak_core:
+            return _non_dotnet_core_reason(weak_core)
     if assessment.language_fit == "misaligned":
         return job_side_language_reason(assessment)
     return None

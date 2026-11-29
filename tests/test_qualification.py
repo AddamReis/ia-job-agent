@@ -573,6 +573,98 @@ def test_ai_core_is_rejected_but_complement_in_dotnet_job_is_not():
     ) is None
 
 
+def test_python_core_is_rejected_despite_candidate_csharp_in_core_stack():
+    """O core da vaga vem do título/core_language, não do core_stack do LLM."""
+    job = _job(
+        "Brazil (Remote)", "US$ 120,000", title="Full Stack Developer (Python)"
+    )
+    facts = _facts(required_skills=["Python development", "AWS and Azure"])
+    assessment = JobFitAssessment(
+        core_language="Python",
+        language_fit="misaligned",
+        language_reason="A vaga exige Python como principal; o perfil não tem Python.",
+        technical_fit=0.8,
+        core_stack=["C#", ".NET", "AWS"],
+    )
+    reason = stack_mismatch_reason(job, facts, assessment)
+    assert reason is not None and "Python" in reason
+    assert "linguagem principal" in reason
+    _fit_agent(assessment, facts).qualify(job)
+    assert job.qualification.decision == "SKIP"
+    assert "Python" in job.qualification.hard_reject_reason
+
+
+def test_python_complement_in_dotnet_job_is_kept():
+    job = _job(
+        "Brazil (Remote)", "US$ 120,000",
+        title="Senior .NET Developer with Python integration",
+    )
+    facts = _facts(required_skills=[".NET", "C#", "Python integration"])
+    assessment = JobFitAssessment(
+        core_language="C#/.NET",
+        language_fit="complementary",
+        technical_fit=0.9,
+        core_stack=[".NET 8", "C#", "Python"],
+    )
+    assert stack_mismatch_reason(job, facts, assessment) is None
+    _fit_agent(assessment, facts).qualify(job)
+    assert job.qualification.decision == "APPLY"
+    assert job.qualification.hard_reject_reason is None
+
+
+def test_dotnet_listed_as_alternative_in_title_is_kept() -> None:
+    """Vaga "TypeScript/Python/C#" aceita C# como uma das linguagens core."""
+    job = _job(
+        "Brazil (Remote)", "US$ 120,000",
+        title="Senior Backend Engineer (TypeScript/Python/C#) - Remote",
+    )
+    facts = _facts(required_skills=["TypeScript", "Python", "C#"])
+    assessment = JobFitAssessment(
+        core_language="C#",
+        language_fit="aligned",
+        technical_fit=0.9,
+        core_stack=["C#", ".NET", "Microservices"],
+    )
+    assert stack_mismatch_reason(job, facts, assessment) is None
+
+
+def test_dotnet_integration_marked_as_core_by_llm_does_not_hide_python_core() -> None:
+    """C# citado só como integração não transforma vaga Python em vaga .NET."""
+    job = _job(
+        "Brazil (Remote)", "US$ 120,000", title="Python Developer (C# integration)"
+    )
+    assessment = JobFitAssessment(
+        core_language="C#", language_fit="aligned", core_stack=["C#"]
+    )
+    reason = stack_mismatch_reason(job, _facts(), assessment)
+    assert reason is not None and "Python" in reason
+
+
+def test_javascript_and_typescript_core_are_rejected() -> None:
+    for title, language in (
+        ("Senior JavaScript Developer", "JavaScript"),
+        ("TypeScript Engineer", "TypeScript"),
+        ("Node.js Backend Engineer", "Node.js"),
+    ):
+        job = _job("Brazil (Remote)", "US$ 120,000", title=title)
+        assessment = JobFitAssessment(
+            core_language=language, language_fit="misaligned", technical_fit=0.8
+        )
+        reason = stack_mismatch_reason(job, _facts(), assessment)
+        assert reason is not None and language in reason
+
+
+def test_polyglot_with_explicit_dotnet_is_kept() -> None:
+    """Vaga Polyglot que aceita C# explicitamente continua elegível."""
+    job = _job("Brazil (Remote)", "US$ 120,000", title="Software Engineer")
+    assessment = JobFitAssessment(
+        core_language="Polyglot (Python, JavaScript, Java, C#)",
+        language_fit="aligned",
+        technical_fit=0.9,
+        core_stack=["C#", "Python"],
+    )
+    assert stack_mismatch_reason(job, _facts(), assessment) is None
+
 
 def test_hybrid_marker_vetoes_even_when_llm_says_remote():
     """Dupla validação: o texto público vence o is_remote do LLM."""

@@ -3,12 +3,14 @@
 Usado no discovery para descartar títulos claramente focados em Java,
 FrontEnd ou Inteligência Artificial antes de buscar a descrição, e na
 classificação para o veto de core. A presença de .NET/C# antes do sinal
-concorrente protege a vaga: Java/React/AI complementares em vaga .NET ou
-full-stack .NET continuam elegíveis.
+concorrente protege a vaga: Java/Python/React/AI complementares em vaga .NET
+ou full-stack .NET continuam elegíveis. Linguagens como Python/Java/JS/Go
+que vêm antes de .NET no título ou no ``core_language`` são o core da vaga e
+reprovam, sem depender do ``core_stack`` gerado pelo LLM.
 
-A regra atua somente no TÍTULO, que é o sinal mais forte da função principal.
-Uma menção a AI/FrontEnd apenas na descrição é tratada pela classificação,
-onde complemento não gera veto.
+No discovery a regra atua somente no TÍTULO, sinal mais forte da função. Na
+classificação ela também consulta o ``core_language``; menções apenas na
+descrição continuam sendo avaliadas como complemento, sem veto automático.
 """
 from __future__ import annotations
 
@@ -29,6 +31,15 @@ _AI_RE = re.compile(
     r"\bdeep\s+learning\b|\bdata\s+scientist\b|\bmlops\b",
     re.I,
 )
+# Linguagens que só podem ser aceitas como COMPLEMENTO em vaga C#/.NET.
+# "java" não casa JavaScript; "js"/"ts" são tokens isolados para evitar
+# confundir "Next.js" com JavaScript como core.
+_NON_DOTNET_CORE_RE = re.compile(
+    r"\bpython\b|\bjava\b(?!script)|\bjavascript\b|\bnode(?:\.?js)?\b|"
+    r"\btypescript\b|\bkotlin\b|\bruby\b|\bphp\b|\brust\b|\bscala\b|"
+    r"\bc\+\+\b|\bswift\b|\bgolang\b|\bgo\b|\bjs\b|\bts\b",
+    re.I,
+)
 
 
 def mentions_dotnet(text: str) -> bool:
@@ -45,6 +56,24 @@ def mentions_frontend(text: str) -> bool:
 
 def mentions_ai(text: str) -> bool:
     return bool(_AI_RE.search(text or ""))
+
+
+def non_dotnet_core_signal(text: str) -> str | None:
+    """Linguagem não-.NET que aparece ANTES de qualquer sinal .NET no texto.
+
+    Usado só nos campos fortes (título e ``core_language``). Quando .NET vem
+    primeiro, a outra linguagem é complemento e não gera veto: "Senior .NET
+    Developer with Python integration" continua elegível. Quando não há .NET,
+    "Full Stack Developer (Python)" reprova — mesmo que o LLM tenha colocado
+    C# em ``core_stack``.
+    """
+    match = _NON_DOTNET_CORE_RE.search(text or "")
+    if not match:
+        return None
+    dotnet = _DOTNET_RE.search(text or "")
+    if dotnet is not None and dotnet.start() <= match.start():
+        return None
+    return match.group(0)
 
 
 def is_ai_focused(text: str) -> bool:
