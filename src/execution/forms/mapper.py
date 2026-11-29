@@ -101,10 +101,82 @@ _IMMEDIATE_ANSWER = re.compile(
     re.IGNORECASE,
 )
 _DURATION_OPTION = re.compile(
-    r"(?P<min>\d{1,2})(?:\s*[-–]\s*(?P<max>\d{1,2}))?\s*"
+    r"(?P<min>\d{1,2})(?:\s*[-–+]\s*(?P<max>\d{1,2}))?\s*"
     r"(?P<unit>weeks?|months?|days?|semanas?|m[eê]s|meses|dias?)",
     re.IGNORECASE,
 )
+# Opções de prazo renderizadas como texto corrido (Ashby): cada radio é um
+# campo separado, mas o texto vizinho traz o grupo inteiro.
+_NOTICE_OPTION = re.compile(
+    r"(?:\bup to\b|\bwithin\b|\bless than\b)?\s*"
+    r"\d{1,2}(?:\s*[-–+]\s*\d{1,2})?\s*"
+    r"(?:weeks?|months?|days?|semanas?|m[eê]s|meses|dias?)"
+    r"|\bimmediately\b|\basap\b|\bright now\b",
+    re.IGNORECASE,
+)
+_URL_OR_FILE = re.compile(r"https?://|www\.|\.pdf\b|\.docx?\b|[\\/]", re.IGNORECASE)
+
+
+def _norm_choice(texto: object) -> str:
+    return re.sub(r"\W+", " ", str(texto or "")).strip().lower()
+
+
+def _choice_options(field: FormField) -> list[str]:
+    """Opções realmente visíveis para o campo de escolha.
+
+    Formulários Ashby expõem ``options=[]`` e um radio por campo; o rótulo é a
+    opção daquele radio e o ``nearby_text`` contém o grupo inteiro. As opções
+    extraídas daí são usadas apenas para traduzir a resposta humana para um
+    rótulo do portal — nunca para inventar uma resposta.
+    """
+    opcoes = [str(item).strip() for item in field.options if str(item).strip()]
+    rotulo = str(field.label or "").strip()
+    if rotulo and rotulo not in opcoes:
+        opcoes.append(rotulo)
+    contexto = " ".join(str(field.nearby_text or "").split())
+    for encontrado in _NOTICE_OPTION.finditer(contexto):
+        texto = encontrado.group(0).strip()
+        if texto not in opcoes:
+            opcoes.append(texto)
+    return opcoes
+
+
+def _choice_matches(valor: object, opcoes: list[str]) -> bool:
+    alvo = _norm_choice(valor)
+    if not alvo:
+        return False
+    for opcao in opcoes:
+        rotulo = _norm_choice(opcao)
+        if rotulo and (alvo == rotulo or alvo in rotulo or rotulo in alvo):
+            return True
+    return False
+
+
+def _shortest_notice(opcoes: list[str]) -> tuple[str, str] | None:
+    """Menor prazo oferecido pelo portal, sem inventar opção."""
+    fator = {"week": 7, "weeks": 7, "month": 30, "months": 30, "day": 1, "days": 1}
+    classificadas: list[tuple[int, str]] = []
+    for opcao in opcoes:
+        menor = None
+        for encontrado in _DURATION_OPTION.finditer(opcao):
+            unidade = encontrado.group("unit").lower()
+            dias = int(encontrado.group("min")) * fator.get(unidade, 7)
+            menor = dias if menor is None else min(menor, dias)
+        if menor is not None:
+            classificadas.append((menor, opcao))
+    if classificadas:
+        classificadas.sort(key=lambda item: (item[0], len(item[1])))
+        return (
+            classificadas[0][1],
+            "profile.expectations.availability:opcao_mais_proxima",
+        )
+    proximas = [opcao for opcao in opcoes if re.search(r"soon|asap|available|now", opcao, re.I)]
+    if proximas:
+        return (
+            min(proximas, key=len),
+            "profile.expectations.availability:opcao_mais_proxima",
+        )
+    return None
 
 
 def _get_path(profile: CandidateProfile, path: str) -> object:
@@ -276,11 +348,7 @@ def _availability_choice(
     """
     if field.field_type not in {"radio", "select", "checkbox"}:
         return None
-    opcoes = [str(item).strip() for item in field.options if str(item).strip()]
-    if not opcoes and field.field_type == "radio" and str(field.label or "").strip():
-        # Formulários como Ashby expõem cada radio como um campo separado; o
-        # rótulo do próprio radio é a opção disponível.
-        opcoes = [str(field.label).strip()]
+    opcoes = _choice_options(field)
     if not opcoes:
         return None
     contexto = " ".join(
@@ -313,31 +381,8 @@ def _availability_choice(
             )
         return None
 
-    # "up to 4 weeks" (28 dias) vem antes de "5-8 weeks" (35 dias) e de
-    # "12 weeks" (84 dias). Nenhum prazo é inventado: todos vêm do portal.
-    fator = {"week": 7, "weeks": 7, "month": 30, "months": 30, "day": 1, "days": 1}
-    classificadas: list[tuple[int, str]] = []
-    for opcao in opcoes:
-        menor = None
-        for encontrado in _DURATION_OPTION.finditer(opcao):
-            unidade = encontrado.group("unit").lower()
-            dias = int(encontrado.group("min")) * fator.get(unidade, 7)
-            menor = dias if menor is None else min(menor, dias)
-        if menor is not None:
-            classificadas.append((menor, opcao))
-    if classificadas:
-        classificadas.sort(key=lambda item: (item[0], len(item[1])))
-        return (classificadas[0][1], "profile.expectations.availability:opcao_mais_proxima")
-
-    proximas = [
-        opcao for opcao in opcoes if re.search(r"soon|asap|available", opcao, re.I)
-    ]
-    if proximas:
-        return (
-            min(proximas, key=len),
-            "profile.expectations.availability:opcao_mais_proxima",
-        )
-    return None
+    # Nenhum prazo é inventado: todas as opções vêm do próprio portal.
+    return _shortest_notice(opcoes)
 
 
 def _choice_from_answer_rules(
@@ -351,9 +396,7 @@ def _choice_from_answer_rules(
     """
     if field.field_type not in {"radio", "select", "checkbox"}:
         return None
-    opcoes = [str(item).strip() for item in field.options if str(item).strip()]
-    if not opcoes and field.field_type == "radio" and str(field.label or "").strip():
-        opcoes = [str(field.label).strip()]
+    opcoes = _choice_options(field)
     if not opcoes:
         return None
     contexto = " ".join(
@@ -370,16 +413,22 @@ def _choice_from_answer_rules(
         ):
             return ("", f"rule:{categoria}", True, categoria)
         valor = str(regra.value)
-        alvo = re.sub(r"\W+", " ", valor).strip().lower()
-        for opcao in opcoes:
-            rotulo = re.sub(r"\W+", " ", opcao).strip().lower()
-            if alvo and (alvo in rotulo or rotulo in alvo):
-                return (opcao, "profile.answer_rules:opcao_visivel", False, categoria)
+        if _choice_matches(valor, opcoes):
+            # Devolver a opção visível casa com o rótulo que o radio realmente
+            # apresenta (ex.: "Social media (LinkedIn, ...)").
+            for opcao in opcoes:
+                if _choice_matches(valor, [opcao]):
+                    return (opcao, "profile.answer_rules:opcao_visivel", False, categoria)
+        # Nunca devolver URL/caminho como se fosse opção de radio. Termos curtos
+        # da própria regra (ex.: "LinkedIn") são seguros: o preenchimento procura
+        # esse texto no grupo inteiro e marca o radio correspondente.
+        if _URL_OR_FILE.search(valor) or len(valor) > 80:
+            return ("", "sem_evidencia:opcao_visivel", True, "unknown")
         return (valor, "profile.answer_rules", False, categoria)
     return None
 
 
-def resolve_local(
+def _resolve_local_impl(
     field: FormField, profile: CandidateProfile, settings: Settings
 ) -> tuple[str, str, bool, str]:
     """Retorna (valor, origem, precisa_humano, categoria)."""
@@ -507,6 +556,46 @@ def resolve_local(
             return (str(rule.value), "profile.answer_rules", False, category)
 
     return ("", "sem_evidencia", True, "unknown")
+
+
+def resolve_local(
+    field: FormField, profile: CandidateProfile, settings: Settings
+) -> tuple[str, str, bool, str]:
+    """Barreira final: escolha só recebe valor que casa com opção visível.
+
+    Regras genéricas como ``\\blinkedin\\b -> profile.personal.linkedin`` não
+    podem transformar a URL do perfil na resposta de "como você soube da vaga";
+    e "Imediata" precisa virar o menor prazo oferecido pelo portal.
+    """
+    resultado = _resolve_local_impl(field, profile, settings)
+    if field.field_type not in {"radio", "select", "checkbox"}:
+        return resultado
+    valor, origem, precisa_humano, categoria = resultado
+    if not valor or precisa_humano:
+        return resultado
+    # Upload de CV usa o caminho do arquivo como valor do radio; checkbox de
+    # aceite usa booleano. Nenhum dos dois é uma opção de texto do portal.
+    if origem == "profile.documents.resume" or categoria == "resume":
+        return resultado
+    if field.field_type == "checkbox" and _norm_choice(valor) in {
+        "true", "false", "sim", "não", "nao", "yes", "no", "1", "0",
+    }:
+        return resultado
+    opcoes = _choice_options(field)
+    if _choice_matches(valor, opcoes):
+        return resultado
+
+    if "linkedin" in _norm_choice(valor):
+        visivel = next((o for o in opcoes if "linkedin" in _norm_choice(o)), "")
+        if visivel:
+            return (visivel, "profile.answer_rules:opcao_visivel", False, categoria)
+    if _IMMEDIATE_ANSWER.search(valor):
+        prazo = _shortest_notice(opcoes)
+        if prazo is not None:
+            return (prazo[0], prazo[1], False, categoria)
+
+    # Valor cru sem opção correspondente não chega ao preenchimento do radio.
+    return ("", "sem_evidencia:opcao_visivel", True, "unknown")
 
 
 _SENSITIVE_CATEGORIES = {

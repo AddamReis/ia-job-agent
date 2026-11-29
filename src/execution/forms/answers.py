@@ -74,12 +74,27 @@ class AnswerResolver:
             )
 
         try:
+            # Rótulos genéricos ("Search", "Enter", "Select...") não dizem ao
+            # modelo o que o portal perguntou. Nesses campos a pergunta renderizada
+            # (``nearby_text``) é a única fonte confiável da pergunta real.
+            rotulo = str(field.label or "").strip()
+            generico = re.fullmatch(
+                r"(?:search|enter|select\.{0,3}|type here\.{0,3}|write your answer|answer)",
+                rotulo,
+                re.IGNORECASE,
+            )
+            pergunta = (
+                str(field.nearby_text or "").strip()
+                if generico and str(field.nearby_text or "").strip()
+                else rotulo or str(field.identifier or "")
+            )
             decision = self.llm.structured(
                 answer_messages(
-                    field.label or field.identifier,
+                    pergunta,
                     profile_context(self.profile),
                     field.field_type,
                     extra_context=self.extra_context,
+                    options=list(field.options),
                 ),
                 AnswerDecision,
             )

@@ -290,3 +290,64 @@ def test_vetsez_work_authorization_requires_human_even_with_short_label():
     )
     assert valor == ""
     assert precisa_humano
+
+
+def test_ashby_how_did_you_hear_usa_opcao_visivel_linkedin() -> None:
+    """A URL do perfil não pode virar resposta de radio do Ashby."""
+    settings = Settings.load()
+    profile = CandidateProfile(
+        personal=PersonalInfo(linkedin="https://www.linkedin.com/in/addamreis"),
+        answer_rules=[AnswerRule(match="how did you hear", value="LinkedIn")],
+    )
+    grupo = (
+        "How did you hear about ElevenLabs? I'm a user News article Job board "
+        "Social media (LinkedIn, Instagram, X etc) In person event Referral "
+        "I was reached out to Other (please specify)"
+    )
+    campo = FormField(
+        label="Social media (LinkedIn, Instagram, X etc)",
+        field_type="radio",
+        nearby_text=grupo,
+        identifier="...-labeled-radio-3",
+    )
+    valor, origem, precisa_humano, _ = resolve_local(campo, profile, settings)
+    assert valor == "Social media (LinkedIn, Instagram, X etc)"
+    assert origem == "profile.answer_rules:opcao_visivel"
+    assert not precisa_humano
+
+
+def test_ashby_notice_period_escolhe_prazo_mais_curto_do_grupo() -> None:
+    settings = Settings.load()
+    profile = CandidateProfile(
+        expectations={"availability": "Imediata"},
+        answer_rules=[AnswerRule(match="notice period", value="Imediata")],
+    )
+    grupo = "What is your current notice period? Up to 4 weeks 5-8 weeks 9-12 weeks 12+ weeks"
+    for rotulo in ("Up to 4 weeks", "5-8 weeks", "9-12 weeks", "12+ weeks"):
+        campo = FormField(
+            label=rotulo,
+            field_type="radio",
+            nearby_text=grupo,
+            identifier="...-labeled-radio-1",
+        )
+        valor, origem, precisa_humano, _ = resolve_local(campo, profile, settings)
+        assert valor == "Up to 4 weeks", rotulo
+        assert origem == "profile.expectations.availability:opcao_mais_proxima"
+        assert not precisa_humano
+
+
+def test_gross_salary_usa_valor_humano_sem_inventar() -> None:
+    settings = Settings.load()
+    profile = CandidateProfile(expectations={"salary": "A combinar"})
+    campo = FormField(
+        label=(
+            "In your LOCAL CURRENCY, what is your desired gross salary "
+            "(Gross salary means before taxes and withholding application)?"
+        ),
+        field_type="text",
+        required=True,
+    )
+    valor, origem, precisa_humano, _ = resolve_local(campo, profile, settings)
+    assert valor == "A combinar"
+    assert origem == "profile.expectations.salary"
+    assert not precisa_humano

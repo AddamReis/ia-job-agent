@@ -157,7 +157,11 @@ _SNAPSHOT_JS = r"""
       identifier: (el.id || el.getAttribute('name') || '').slice(0, 200),
       autocomplete: (el.getAttribute('autocomplete') || '').slice(0, 100),
       value: String(el.value || '').slice(0, 300),
-      required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+      // Portais como talent.fullstack.com marcam visualmente com "*" mas não
+      // propagam required/aria-required ao input. Ignorar isso deixa o Submit
+      // habilitado e o envio é recusado silenciosamente pelo portal.
+      required: Boolean(el.required || el.getAttribute('aria-required') === 'true'
+        || /\*/.test(pergunta)),
       options: options.slice(0, 60),
       nearby_text: pergunta.slice(0, 200),
       selector: cssFor(el),

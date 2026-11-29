@@ -241,6 +241,8 @@ Regras obrigatorias:
 - Nunca aceite termos legais, politica de privacidade, autorizacao de trabalho,
   patrocinio de visto ou compromissos contratuais. Marque needs_human=true.
 - Para pretensao salarial, disponibilidade e perguntas sobre visto, marque needs_human=true.
+- Se lista de opcoes for fornecida, escolha EXATAMENTE uma delas, copiada sem
+  alteracao. Nunca invente opcao fora da lista.
 - Seja conciso: respostas com no maximo 300 caracteres.
 - Responda SEMPRE em JSON valido.
 """
@@ -251,11 +253,16 @@ def answer_messages(
     profile_json: str,
     field_type: str = "text",
     extra_context: str = "",
+    options: list[str] | None = None,
 ) -> list[dict[str, str]]:
     content = (
         f"Tipo do campo: {field_type}\nPergunta: {question}\n\n"
         f"Perfil comprovado (JSON):\n{profile_json}"
     )
+    if options:
+        content += "\n\nOpcoes reais oferecidas pelo portal:\n" + "\n".join(
+            f"- {opcao}" for opcao in options[:60]
+        )
     if extra_context:
         content += (
             "\n\nDocumento local de dominios em tecnologias (evidencia complementar):\n"
