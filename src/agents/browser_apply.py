@@ -2515,10 +2515,13 @@ class BrowserApplyAgent:
                 learned
                 and learned.get("source")
                 and "location" not in str(learned["source"])
+                and field.field_type not in {"radio", "select", "checkbox"}
             ):
-                # "location" aprendido é a string inteira ("São Paulo, SP,
-                # Brasil") e não serve para um <select> de código do país;
-                # o mapper extrai a parte correta com evidência do perfil.
+                # Valores aprendidos em campos de escolha não são confiáveis:
+                # um padrão antigo guardou a URL do LinkedIn para "como você
+                # soube da vaga" e "Imediata" para um radio de prazo, que não
+                # casam com as opções do portal. Nesses campos o mapper sempre
+                # revalida o valor contra as opções renderizadas.
                 valor_aprendido = _value_from_source(self.profile, str(learned["source"]))
             if valor_aprendido:
                 value = valor_aprendido

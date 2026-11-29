@@ -2293,3 +2293,37 @@ def test_resolve_local_single_radio_availability_escolhe_apenas_prazo_curto() ->
     )
     assert valor_longo == ""
     assert precisa_longo is True
+
+
+def test_decide_ignora_valor_aprendido_em_campo_de_escolha() -> None:
+    class Padrao:
+        def suggest(self, _url: str, _signature: str) -> dict[str, str]:
+            return {"source": "profile.personal.linkedin"}
+
+    agente = object.__new__(BrowserApplyAgent)
+    agente.patterns = Padrao()
+    agente.profile = CandidateProfile(
+        personal=PersonalInfo(linkedin="https://www.linkedin.com/in/addamreis"),
+        answer_rules=[
+            AnswerRule(match=r"how did you hear", value="LinkedIn", category="general")
+        ],
+    )
+    agente.resolver = AnswerResolver(agente.profile, object(), Settings())
+    decisoes = agente._decide(
+        {
+            "url": "https://jobs.ashbyhq.com/elevenlabs/apply",
+            "fields": [
+                {
+                    "index": 6,
+                    "label": "Social media (LinkedIn, Instagram, X, etc)",
+                    "type": "radio",
+                    "required": True,
+                    "options": ["on:I'm a user", "on:Job board", "on:Social media (LinkedIn, Instagram, X, etc)"],
+                    "nearby_text": "How did you hear about ElevenLabs?",
+                }
+            ],
+        }
+    )
+    assert len(decisoes) == 1
+    assert decisoes[0].value == "on:Social media (LinkedIn, Instagram, X, etc)"
+    assert decisoes[0].source == "profile.answer_rules:opcao_visivel"
