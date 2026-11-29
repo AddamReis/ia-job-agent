@@ -298,6 +298,9 @@ application:
   # perfil, não exporta cookies, não maximiza nem fecha a janela do operador.
   cdp_wait_seconds: 1800
   cdp_poll_seconds: 5
+  # Operador autorizou aceitar banners de cookies em 29/11/2026.
+  # Termos legais e aceites de candidatura continuam com gate humano.
+  accept_cookie_banner: true
 
 limits:
   max_applications_per_day: 10

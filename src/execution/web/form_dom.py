@@ -1230,12 +1230,29 @@ _READINESS_JS = r"""
 """
 
 
-def required_field_state(page: Any) -> list[dict[str, Any]]:
-    """Estado booleano dos campos obrigatórios, sem expor valores preenchidos."""
+def required_field_state(page: Any, attached_resume: str = "") -> list[dict[str, Any]]:
+    """Estado booleano dos campos obrigatórios, sem expor valores preenchidos.
+
+    Portais como o Ashby removem o ``input[type=file]`` depois do upload e
+    mostram só o nome do arquivo. Nesses casos o campo aparece como vazio no
+    DOM, mas o CV está anexado; ``attached_resume`` corrige esse falso negativo.
+    """
     try:
-        return page.evaluate(_READINESS_JS) or []
+        estados = page.evaluate(_READINESS_JS) or []
     except Exception:
         return []
+    if not attached_resume:
+        return estados
+    try:
+        anexado = resume_attached_on_page(page, attached_resume)
+    except Exception:
+        anexado = False
+    if anexado:
+        for item in estados:
+            identificador = str(item.get("id") or "").lower()
+            if re.search(r"resume|curriculo|curr culo|\bcv\b", identificador):
+                item["filled"] = True
+    return estados
 
 
 def click_submit(page: Any, label: str = "") -> bool:

@@ -33,6 +33,7 @@ from src.execution.web.form_dom import (
 )
 from src.execution.web.site_patterns import SitePatternStore
 from src.models.domain import (
+    AnswerRule,
     ApprovalRequest,
     CandidateProfile,
     JobAnalysis,
@@ -2124,3 +2125,111 @@ def test_closed_linkedin_job_is_expired_without_agent_error(
     with pytest.raises(JobUnavailable, match="não aceita mais"):
         agente._open(job)
     assert job.status is JobStatus.EXPIRED
+
+
+def test_resolve_local_maps_availability_to_closest_option() -> None:
+    perfil = CandidateProfile(expectations={"availability": "Imediata"})
+    campo = FormField(
+        label="How soon can you start?",
+        field_type="radio",
+        nearby_text="How soon can you start?",
+        options=["up to 4 weeks", "5 8 weeks", "9 12 weeks", "12 weeks"],
+        required=True,
+    )
+    valor, origem, precisa_humano, _categoria = resolve_local(campo, perfil, Settings())
+    assert valor == "up to 4 weeks"
+    assert origem.endswith("opcao_mais_proxima")
+    assert precisa_humano is False
+
+
+def test_resolve_local_choice_uses_human_rule_instead_of_linkedin_url() -> None:
+    perfil = CandidateProfile(
+        personal=PersonalInfo(linkedin="https://www.linkedin.com/in/addamreis"),
+        answer_rules=[
+            AnswerRule(
+                match=r"como (voc[eê] )?soube|onde (voc[eê] )?encontrou|how did you hear",
+                value="LinkedIn",
+            )
+        ],
+    )
+    campo = FormField(
+        label="How did you hear about us?",
+        field_type="radio",
+        nearby_text="How did you hear about ElevenLabs?",
+        options=[
+            "I'm a user",
+            "Job board",
+            "Social media (LinkedIn, Instagram, X, etc)",
+            "Referral",
+        ],
+        required=True,
+    )
+    valor, origem, precisa_humano, _categoria = resolve_local(campo, perfil, Settings())
+    assert valor == "Social media (LinkedIn, Instagram, X, etc)"
+    assert origem == "profile.answer_rules:opcao_visivel"
+    assert precisa_humano is False
+
+
+class _CookiePage:
+    def wait_for_timeout(self, _ms: int) -> None:
+        return None
+
+
+def test_cookie_banner_accepts_only_unambiguous_cookie_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agente = object.__new__(BrowserApplyAgent)
+    agente.settings = SimpleNamespace(
+        application=SimpleNamespace(accept_cookie_banner=True)
+    )
+    cliques: list[str] = []
+    monkeypatch.setattr(
+        BrowserApplyAgent,
+        "_click_landing_cta",
+        lambda _self, _page, label, _buttons: cliques.append(label) or True,
+    )
+    estado = {
+        "url": "https://recruiting.example.com/apply",
+        "text": "We use cookies to improve your experience.",
+        "buttons": [{"text": "Accept all", "aria": ""}],
+    }
+    assert agente._accept_cookie_banner_if_needed(_CookiePage(), estado) is True
+    assert cliques == ["Accept all"]
+
+
+def test_cookie_banner_never_accepts_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agente = object.__new__(BrowserApplyAgent)
+    agente.settings = SimpleNamespace(
+        application=SimpleNamespace(accept_cookie_banner=True)
+    )
+    cliques: list[str] = []
+    monkeypatch.setattr(
+        BrowserApplyAgent,
+        "_click_landing_cta",
+        lambda _self, _page, label, _buttons: cliques.append(label) or True,
+    )
+    estado = {
+        "url": "https://recruiting.example.com/apply",
+        "text": "We use cookies. By continuing you accept our terms of service.",
+        "buttons": [{"text": "Accept terms", "aria": ""}],
+    }
+    assert agente._accept_cookie_banner_if_needed(_CookiePage(), estado) is False
+    assert cliques == []
+
+
+def test_required_field_state_reconhece_cv_ja_anexado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Page:
+        def evaluate(self, _expression: str):
+            return [{"id": "_systemfield_resume", "filled": False, "error": ""}]
+
+    monkeypatch.setattr(
+        "src.execution.web.form_dom.resume_attached_on_page",
+        lambda _page, _name: True,
+    )
+    assert required_field_state(Page(), "cv.pdf") == [
+        {"id": "_systemfield_resume", "filled": True, "error": ""}
+    ]

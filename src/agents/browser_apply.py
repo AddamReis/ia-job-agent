@@ -114,6 +114,22 @@ _ALIGNERR_PREFERENCES = (
 )
 _CONSENT_INTENT = "accept_application_consent"
 
+# Cookies são uma decisão explícita do operador e não são termos da candidatura.
+# Só o texto do banner + um rótulo inequívoco de aceite autoriza o clique.
+_COOKIE_BANNER_RE = re.compile(
+    r"cookie|biscoito|we use cookies|usamos cookies|pol[ií]tica de cookies|cookie policy",
+    re.I,
+)
+_COOKIE_ACCEPT_RE = re.compile(
+    r"^(?:accept|allow|aceitar|aceptar|permitir)"
+    r"(?:\s+(?:all|todos|todas|cookies?))*$|^(?:ok|okay)$",
+    re.I,
+)
+_COOKIE_TERMS_RE = re.compile(
+    r"term|termos|privacy|privacidade|policy|pol[ií]tica|gdpr|legal|contrato",
+    re.I,
+)
+
 _LANDING_STATE_JS = r"""
 () => {
   const visible = (el) => {
@@ -1176,6 +1192,46 @@ class BrowserApplyAgent:
                 pass
         return False
 
+    def _accept_cookie_banner_if_needed(self, page: Any, state: dict[str, Any]) -> bool:
+        """Aceita somente banner de cookies, com autorização explícita no config.
+
+        Nunca toca aceites de termos legais, privacidade da candidatura, login,
+        CAPTCHA ou pagamento. Se o rótulo não for inequívoco, a decisão volta
+        para o operador.
+        """
+        settings = getattr(self, "settings", None)
+        if not settings or not getattr(settings.application, "accept_cookie_banner", False):
+            return False
+        texto = " ".join(str(state.get("text") or "").split())
+        if not _COOKIE_BANNER_RE.search(texto):
+            return False
+        candidatos = [
+            item
+            for item in (state.get("buttons") or [])
+            if _COOKIE_ACCEPT_RE.match(str(item.get("text") or "").strip())
+            and not _COOKIE_TERMS_RE.search(str(item.get("text") or "").strip())
+        ]
+        if not candidatos:
+            return False
+        # "Accept all"/"Aceitar todos" é mais específico que um "OK" solto.
+        candidatos.sort(
+            key=lambda item: 0
+            if re.search(r"all|todos|todas", str(item.get("text") or ""), re.I)
+            else 1
+        )
+        for item in candidatos[:3]:
+            rotulo = str(item.get("text") or "").strip()
+            if self._click_landing_cta(page, rotulo, [item]):
+                page.wait_for_timeout(1200)
+                log_event(
+                    "browser_apply_cookie_banner_accepted",
+                    source="operador",
+                    label=rotulo[:80],
+                    url=str(state.get("url") or getattr(page, "url", ""))[:160],
+                )
+                return True
+        return False
+
     # Dica semântica ampla: qualquer aceite na tela passa pelo julgamento do
     # agente. Não há rótulo por empresa nem lista fixa de termos aceitos.
     _CONSENT_HINT_RE = re.compile(
@@ -1408,6 +1464,8 @@ class BrowserApplyAgent:
         for _ in range(4):
             page, _ = self._ensure_external_entry(page)
             state = self._observe_screen(page)
+            if self._accept_cookie_banner_if_needed(page, state):
+                state = self._observe_screen(page)
             if state.get("blocked"):
                 self._resolve_challenge(page)
                 state = self._observe_screen(page)
@@ -2778,6 +2836,8 @@ class BrowserApplyAgent:
                 steps=len(steps),
                 domain=prepared.domain,
             )
+            cv_path = self._cv_path()
+            cv_nome = Path(cv_path).name if cv_path else ""
 
             state = submission_state(page)
             if state == "blocked":
@@ -2789,7 +2849,7 @@ class BrowserApplyAgent:
             if state != "submitted":
                 log_event(
                     "browser_apply_submit_readiness",
-                    fields=required_field_state(page),
+                    fields=required_field_state(page, cv_nome),
                 )
                 if not click_submit(page):
                     log_event(
@@ -2842,7 +2902,7 @@ class BrowserApplyAgent:
                     url=str(getattr(page, "url", "") or ""),
                     buttons=visible_buttons(page),
                     markers=trecho,
-                    invalid=required_field_state(page),
+                    invalid=required_field_state(page, cv_nome),
                 )
                 job.status = JobStatus.FAILED
                 self.repo.update_job(job)

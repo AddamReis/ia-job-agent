@@ -88,6 +88,22 @@ _OPT_OUT_OPTION = re.compile(
     re.IGNORECASE,
 )
 
+_AVAILABILITY_FIELD = re.compile(
+    r"disponibilidade|availability|when (?:can|could) you (?:start|begin)|"
+    r"how soon|notice period|prazo para (?:iniciar|come[cç]ar)|quando pode come[cç]ar",
+    re.IGNORECASE,
+)
+_IMMEDIATE_ANSWER = re.compile(
+    r"imediata|imediato|immediately|immediate|asap|as soon as possible|"
+    r"\bnow\b|dispon[ií]vel",
+    re.IGNORECASE,
+)
+_DURATION_OPTION = re.compile(
+    r"(?P<min>\d{1,2})(?:\s*[-–]\s*(?P<max>\d{1,2}))?\s*"
+    r"(?P<unit>weeks?|months?|days?|semanas?|m[eê]s|meses|dias?)",
+    re.IGNORECASE,
+)
+
 
 def _get_path(profile: CandidateProfile, path: str) -> object:
     current: object = profile
@@ -247,6 +263,100 @@ def _sensitive_evidence(
     return None
 
 
+def _availability_choice(
+    field: FormField, profile: CandidateProfile
+) -> tuple[str, str] | None:
+    """Escolhe a opção disponível mais próxima da disponibilidade do perfil.
+
+    A resposta original continua sendo a cadastrada pelo operador; apenas a
+    tradução para o rótulo do portal é automática. Quando o perfil diz
+    "Imediata", a opção mais curta de prazo é a mais fiel ao interesse imediato.
+    """
+    if field.field_type not in {"radio", "select", "checkbox"}:
+        return None
+    opcoes = [str(item).strip() for item in field.options if str(item).strip()]
+    if len(opcoes) <= 1:
+        return None
+    contexto = " ".join(
+        filter(None, [str(field.label or ""), str(field.nearby_text or "")])
+    )
+    if not _AVAILABILITY_FIELD.search(contexto):
+        return None
+    disponibilidade = str(profile.expectations.get("availability") or "").strip()
+    if not disponibilidade:
+        return None
+
+    for opcao in opcoes:
+        if _IMMEDIATE_ANSWER.search(disponibilidade) and _IMMEDIATE_ANSWER.search(opcao):
+            return (opcao, "profile.expectations.availability:opcao_imediata")
+
+    if not _IMMEDIATE_ANSWER.search(disponibilidade):
+        return None
+
+    # "up to 4 weeks" (28 dias) vem antes de "5-8 weeks" (35 dias) e de
+    # "12 weeks" (84 dias). Nenhum prazo é inventado: todos vêm do portal.
+    fator = {"week": 7, "weeks": 7, "month": 30, "months": 30, "day": 1, "days": 1}
+    classificadas: list[tuple[int, str]] = []
+    for opcao in opcoes:
+        menor = None
+        for encontrado in _DURATION_OPTION.finditer(opcao):
+            unidade = encontrado.group("unit").lower()
+            dias = int(encontrado.group("min")) * fator.get(unidade, 7)
+            menor = dias if menor is None else min(menor, dias)
+        if menor is not None:
+            classificadas.append((menor, opcao))
+    if classificadas:
+        classificadas.sort(key=lambda item: (item[0], len(item[1])))
+        return (classificadas[0][1], "profile.expectations.availability:opcao_mais_proxima")
+
+    proximas = [
+        opcao for opcao in opcoes if re.search(r"soon|asap|available", opcao, re.I)
+    ]
+    if proximas:
+        return (
+            min(proximas, key=len),
+            "profile.expectations.availability:opcao_mais_proxima",
+        )
+    return None
+
+
+def _choice_from_answer_rules(
+    field: FormField, profile: CandidateProfile, settings: Settings
+) -> tuple[str, str, bool, str] | None:
+    """Para campos de escolha, usa a regra humana e casa com um rótulo visível.
+
+    Sem isso, um campo "How did you hear about us?" com opção "Social media
+    (LinkedIn, ...)" é sequestrado pela regra genérica de URL do LinkedIn e o
+    rádio fica sem correspondência.
+    """
+    if field.field_type not in {"radio", "select", "checkbox"}:
+        return None
+    opcoes = [str(item).strip() for item in field.options if str(item).strip()]
+    if len(opcoes) <= 1:
+        return None
+    contexto = " ".join(
+        filter(None, [field.signature(), str(field.nearby_text or "")])
+    ).lower()
+    for regra in profile.answer_rules:
+        if not re.search(str(regra.match), contexto, re.I):
+            continue
+        categoria = str(getattr(regra, "category", "") or "general")
+        if (
+            getattr(regra, "requires_human", False)
+            or categoria in _SENSITIVE_CATEGORIES
+            or categoria in settings.approval.always_human
+        ):
+            return ("", f"rule:{categoria}", True, categoria)
+        valor = str(regra.value)
+        alvo = re.sub(r"\W+", " ", valor).strip().lower()
+        for opcao in opcoes:
+            rotulo = re.sub(r"\W+", " ", opcao).strip().lower()
+            if alvo and (alvo in rotulo or rotulo in alvo):
+                return (opcao, "profile.answer_rules:opcao_visivel", False, categoria)
+        return (valor, "profile.answer_rules", False, categoria)
+    return None
+
+
 def resolve_local(
     field: FormField, profile: CandidateProfile, settings: Settings
 ) -> tuple[str, str, bool, str]:
@@ -275,6 +385,16 @@ def resolve_local(
             valor, origem = evidencia
             return (valor, origem, False, "general")
         return ("", "politica:acao_sensivel", True, "sensitive")
+
+    # Campos de escolha são resolvidos contra as próprias opções do portal antes
+    # das regras genéricas (URL do LinkedIn, por exemplo, não é uma opção de
+    # "como você soube da vaga").
+    escolha = _availability_choice(field, profile)
+    if escolha is not None:
+        return (escolha[0], escolha[1], False, "general")
+    regra_escolha = _choice_from_answer_rules(field, profile, settings)
+    if regra_escolha is not None:
+        return regra_escolha
 
     # A assinatura tem prioridade: rótulos like "Email*" vizinhos não podem
     # sequestrar um campo "Country". Só depois usamos o texto renderizado,

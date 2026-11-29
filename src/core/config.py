@@ -396,6 +396,10 @@ class ApplicationConfig(BaseModel):
     cdp_wait_seconds: int = 1800
     cdp_poll_seconds: float = 5.0
 
+    # Decisão explícita do operador (29/11/2026): banners de cookies podem ser
+    # aceitos; termos legais/aceites de candidatura continuam exigindo evidência.
+    accept_cookie_banner: bool = False
+
 
 class LimitsConfig(BaseModel):
     max_applications_per_day: int = 10
