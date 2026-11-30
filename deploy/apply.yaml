@@ -9,6 +9,13 @@
 # (6080 já pertence ao vncgnome.service do desktop); para login único use:
 # ssh -L 6090:127.0.0.1:6090 addam@dgx-spark
 services:
+  # Mantém o Postgres também na rede do apply; ``default`` continua servindo
+  # o discovery/review que sobem com postgres.yaml sozinho.
+  postgres:
+    networks:
+      - default
+      - apply_net
+
   browser:
     build:
       context: ./browser
@@ -35,6 +42,11 @@ services:
     ports:
       # Login manual por túnel SSH; nunca 0.0.0.0 e nunca Tailscale redirect.
       - "127.0.0.1:6090:6080"
+    networks:
+      apply_net:
+        # IP fixo interno: o DevTools do Chromium aceita Host por IP, mas
+        # rejeita Host "browser:9223" com HTTP 500. Nada disso sai do Docker.
+        ipv4_address: 172.28.0.10
 
   apply:
     build:
@@ -53,7 +65,7 @@ services:
     environment:
       TZ: America/Sao_Paulo
       AI_JOB_BROWSER_SOURCE: ""
-      AI_JOB_CDP_URL: "http://browser:9223"
+      AI_JOB_CDP_URL: "http://172.28.0.10:9223"
       AI_JOB_DATABASE_URL: ${AI_JOB_DATABASE_URL:-}
       AI_JOB_CV_PATH: "/app/data/cv/Addam dos Reis Oliveira - Software Engineer.pdf"
     volumes:
@@ -65,6 +77,15 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
+    networks:
+      - apply_net
 
 volumes:
   browser_profile:
+
+networks:
+  apply_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

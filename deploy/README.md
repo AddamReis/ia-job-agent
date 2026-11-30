@@ -103,7 +103,8 @@ Edições feitas pelo operador no JSON do portal **nunca** são sobrescritas.
 O apply-agent saiu da máquina do operador. Ele sobe no Spark com um browser
 sidecar e perfil persistente em volume. O CDP do Chromium fica em `127.0.0.1`
 dentro do sidecar e é exposto só ao apply por um relay interno em
-`browser:9223`; nada de `:9222`/`:9223` é publicado no host ou no Tailscale.
+`172.28.0.10:9223` (IP fixo na rede `apply_net`, porque o DevTools rejeita
+Host com nome); nada de `:9222`/`:9223` é publicado no host ou no Tailscale.
 
 ```bash
 # DGX Spark — sobe Postgres + browser + worker de envio autorizado
