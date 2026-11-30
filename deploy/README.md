@@ -137,9 +137,9 @@ podem ser invalidadas pelo portal; se isso acontecer, faça login único no
 perfil do servidor:
 
 ```bash
-# Do seu terminal, com o compose acima rodando:
-ssh -L 6080:127.0.0.1:6080 addam@dgx-spark
-# Abra http://127.0.0.1:6080 no navegador e autentique LinkedIn/Google/portais.
+# Do seu terminal, com o compose acima rodando (6080 no host é do vncgnome):
+ssh -L 6090:127.0.0.1:6090 addam@dgx-spark
+# Abra http://127.0.0.1:6090 no navegador e autentique LinkedIn/Google/portais.
 # Não feche o container; o perfil fica em browser_profile.
 ```
 

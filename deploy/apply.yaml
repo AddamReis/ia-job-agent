@@ -5,8 +5,9 @@
 #   docker compose --env-file .env -p deploy \
 #     -f deploy/postgres.yaml -f deploy/apply.yaml up -d --build --wait
 #
-# CDP 9222 NÃO é publicado. noVNC fica só em 127.0.0.1:6080 do Spark;
-# para o login único use: ssh -L 6080:127.0.0.1:6080 addam@dgx-spark
+# CDP 9222 NÃO é publicado. noVNC fica só em 127.0.0.1:6090 do Spark
+# (6080 já pertence ao vncgnome.service do desktop); para login único use:
+# ssh -L 6090:127.0.0.1:6090 addam@dgx-spark
 services:
   browser:
     build:
@@ -29,7 +30,7 @@ services:
       start_period: 30s
     ports:
       # Login manual por túnel SSH; nunca 0.0.0.0 e nunca Tailscale redirect.
-      - "127.0.0.1:6080:6080"
+      - "127.0.0.1:6090:6080"
 
   apply:
     build:
