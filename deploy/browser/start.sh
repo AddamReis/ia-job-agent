@@ -4,6 +4,9 @@ set -euo pipefail
 
 rm -f /tmp/.X99-lock /tmp/.X11-unix/X99 2>/dev/null || true
 mkdir -p /profile /home/browser/.config
+# O volume persiste entre recreações do container; locks do container anterior
+# impedem o Chromium de subir. Não há outro browser usando este volume.
+rm -f /profile/SingletonLock /profile/SingletonSocket /profile/SingletonCookie
 
 Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp &
 sleep 2
