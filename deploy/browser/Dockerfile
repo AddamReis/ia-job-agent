@@ -14,6 +14,7 @@ RUN apt-get update \
         libnss3 \
         novnc \
         procps \
+        socat \
         websockify \
         x11vnc \
         xvfb \

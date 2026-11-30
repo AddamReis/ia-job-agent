@@ -23,7 +23,11 @@ services:
       - browser_profile:/profile
     shm_size: 2gb
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9222/json/version | grep -q Browser"]
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://127.0.0.1:9222/json/version | grep -q Browser &&
+          curl -fsS http://127.0.0.1:9223/json/version | grep -q Browser
       interval: 10s
       timeout: 5s
       retries: 12
@@ -49,7 +53,7 @@ services:
     environment:
       TZ: America/Sao_Paulo
       AI_JOB_BROWSER_SOURCE: ""
-      AI_JOB_CDP_URL: "http://browser:9222"
+      AI_JOB_CDP_URL: "http://browser:9223"
       AI_JOB_DATABASE_URL: ${AI_JOB_DATABASE_URL:-}
       AI_JOB_CV_PATH: "/app/data/cv/Addam dos Reis Oliveira - Software Engineer.pdf"
     volumes:

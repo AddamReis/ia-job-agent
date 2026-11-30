@@ -21,6 +21,10 @@ chromium \
   --window-size=1440,900 \
   about:blank &
 
+# O Chromium publica DevTools apenas em 127.0.0.1; o relay expõe 9223 somente
+# na rede Docker para o container apply. Nada disso é publicado no host.
+socat TCP-LISTEN:9223,fork,reuseaddr TCP:127.0.0.1:9222 &
+
 x11vnc -display :99 -nopw -forever -shared -rfbport 5900 -quiet &
 websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 &
 
