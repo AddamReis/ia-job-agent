@@ -115,8 +115,11 @@ def test_probe_reads_fields_without_submit_or_writes(
     def falso_open(job: JobOpportunity):
         return "pagina", dict(snapshot), ApplyObservation(False, "portal_externo")
 
-    def falso_walk(page, job, *, on_step=None, allow_submit=False):
+    def falso_walk(
+        page, job, *, on_step=None, allow_submit=False, skip_resume_check=False
+    ):
         vistos["allow_submit"] = allow_submit
+        vistos["skip_resume_check"] = skip_resume_check
         if on_step is not None:
             on_step(steps[0], page, snapshot)
         return steps
@@ -147,6 +150,7 @@ def test_probe_reads_fields_without_submit_or_writes(
     )
 
     assert vistos["allow_submit"] is False
+    assert vistos["skip_resume_check"] is True
     assert relatorio["status"] == "ok"
     assert relatorio["submit"] == {"attempted": False, "confirmation": "not_attempted"}
     assert relatorio["fields"][0]["source"] == "profile"

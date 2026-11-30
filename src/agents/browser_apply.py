@@ -445,6 +445,7 @@ class BrowserApplyAgent:
         *,
         on_step: Callable[[PreparedStep, Any, dict[str, Any]], None] | None = None,
         allow_submit: bool = False,
+        skip_resume_check: bool = False,
     ) -> list[PreparedStep]:
         """ Percorre steps paginados recalculando campos na abertura atual.
 
@@ -540,7 +541,7 @@ class BrowserApplyAgent:
             steps.append(step)
 
             if not rotulo or not click_next(page, rotulo):
-                if not resume_ready:
+                if not resume_ready and not skip_resume_check:
                     raise ValidationError("currículo não foi anexado ao formulário")
                 return steps
             page.wait_for_timeout(1200)
@@ -551,11 +552,11 @@ class BrowserApplyAgent:
                 )
             if state == "submitted":
                 if allow_submit:
-                    if not resume_ready:
+                    if not resume_ready and not skip_resume_check:
                         raise ValidationError("currículo não foi anexado ao formulário")
                     return steps
                 raise ValidationError("formulário foi enviado antes da aprovação humana")
-        if not resume_ready:
+        if not resume_ready and not skip_resume_check:
             raise ValidationError("currículo não foi anexado ao formulário")
         raise ValidationError(
             f"formulário excedeu {_MAX_FORM_STEPS} steps; requer inspeção humana"
@@ -2786,7 +2787,13 @@ class BrowserApplyAgent:
                         }
                     )
 
-            steps = self._walk_steps(page, job, on_step=capturar, allow_submit=False)
+            steps = self._walk_steps(
+                page,
+                job,
+                on_step=capturar,
+                allow_submit=False,
+                skip_resume_check=True,
+            )
             final_snapshot = snapshot_form(page)
             try:
                 visiveis = visible_buttons(page)
