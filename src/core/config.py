@@ -99,7 +99,9 @@ class DiscoveryScheduleConfig(BaseModel):
     # Execução única: uma busca por vez. A seguinte fica em standby e corre
     # logo que a anterior libera a trava.
     lock_name: str = "discovery"
-    lock_stale_after_seconds: int = 900
+    # Heartbeat a cada 30s: 4 falhas consecutivas já caracterizam restart órfão.
+    # 900s deixava o apply em standby por 15 min após kill abrupto do container.
+    lock_stale_after_seconds: int = 120
     lock_heartbeat_seconds: int = 30
     lock_wait_seconds: int = 3600
     lock_poll_seconds: int = 2

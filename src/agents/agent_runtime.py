@@ -26,6 +26,7 @@ def run_worker_loop(
     owner: str | None = None,
     stop_event: threading.Event | None = None,
     sleep: Callable[[float], object] | None = None,
+    stale_after_seconds: int = 900,
 ) -> None:
     """Executa ``callback`` em ciclos, no máximo uma instância por ``name``."""
     stop = stop_event or threading.Event()
@@ -37,6 +38,7 @@ def run_worker_loop(
         owner=dono,
         wait_seconds=0,
         poll_seconds=0.1,
+        stale_after_seconds=stale_after_seconds,
     )
     log_event("agent_worker_loop_started", name=name, interval=interval_seconds)
     while not stop.is_set():

@@ -67,7 +67,7 @@ discovery_schedule:
   auto_widen_time_filter: true
   # Uma busca por vez; a próxima espera e roda em seguida.
   lock_name: "discovery"
-  lock_stale_after_seconds: 900
+  lock_stale_after_seconds: 120
   lock_heartbeat_seconds: 30
   lock_wait_seconds: 3600
   lock_poll_seconds: 2

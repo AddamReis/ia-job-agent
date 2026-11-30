@@ -541,13 +541,15 @@ def classification_run(
 @app.command("classification-serve")
 def classification_serve() -> None:
     """Rede de segurança: só resíduos recentes, com teto, SLA e health check."""
-    orchestrator = _orchestrator()
+    settings = _settings()
+    orchestrator = _orchestrator(settings=settings)
     worker = _classification_worker(orchestrator)
     run_worker_loop(
         orchestrator.repo,
         name="classification",
         callback=worker.run_safety_net,
         interval_seconds=_worker_interval(),
+        stale_after_seconds=settings.discovery_schedule.lock_stale_after_seconds,
     )
 
 
@@ -601,6 +603,7 @@ def application_serve() -> None:
         name="application",
         callback=with_browser_gate(settings, worker.run),
         interval_seconds=_worker_interval(),
+        stale_after_seconds=settings.discovery_schedule.lock_stale_after_seconds,
     )
 
 
@@ -632,6 +635,7 @@ def apply_submit_serve(
         name="application",
         callback=with_browser_gate(settings, worker.run),
         interval_seconds=max(1.0, interval),
+        stale_after_seconds=settings.discovery_schedule.lock_stale_after_seconds,
     )
 
 
@@ -667,6 +671,7 @@ def evidence_cleanup_serve(
         name="evidence_cleanup",
         callback=lambda: _sweep_evidence(settings),
         interval_seconds=max(60.0, interval),
+        stale_after_seconds=settings.discovery_schedule.lock_stale_after_seconds,
     )
 
 

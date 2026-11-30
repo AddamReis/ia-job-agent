@@ -74,7 +74,7 @@ discovery_schedule:
   auto_widen_time_filter: true    # se o cutoff passar de 24h, usa "week"
   # Uma busca por vez; a próxima espera e roda em seguida (heartbeat deduz restart).
   lock_name: "discovery"
-  lock_stale_after_seconds: 900   # 15 min sem heartbeat => execução órfã
+  lock_stale_after_seconds: 120   # 4 heartbeats perdidos (30s) => execução órfã
   lock_heartbeat_seconds: 30
   lock_wait_seconds: 3600         # tempo máximo em standby
   lock_poll_seconds: 2            # verifica a trava a cada 2s ao esperar
