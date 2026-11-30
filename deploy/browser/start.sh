@@ -13,6 +13,7 @@ chromium \
   --remote-debugging-address=0.0.0.0 \
   --remote-allow-origins='*' \
   --user-data-dir=/profile \
+  --no-sandbox \
   --no-first-run \
   --no-default-browser-check \
   --disable-dev-shm-usage \
