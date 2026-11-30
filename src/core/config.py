@@ -508,6 +508,11 @@ class Settings(BaseModel):
             browser_source = os.getenv("AI_JOB_BROWSER_SOURCE")
             if browser_source is not None:
                 data.setdefault("browser", {})["source"] = browser_source
+            # No apply container o Chrome é um sidecar (`http://browser:9222`).
+            # O override evita editar o config.yaml usado pelo operador no Windows.
+            cdp_url = os.getenv("AI_JOB_CDP_URL")
+            if cdp_url is not None:
+                data.setdefault("browser", {})["cdp_url"] = cdp_url
             # O runtime da DGX roda dentro de container: o CV precisa do caminho
             # montado lá, sem alterar o config.yaml usado pelo operador no Windows.
             cv_path = os.getenv("AI_JOB_CV_PATH")

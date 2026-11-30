@@ -60,6 +60,36 @@ def test_browser_source_defaults_to_config_when_env_is_absent(
     assert settings.browser.source == "chrome"
 
 
+def test_cdp_url_can_be_overridden_for_apply_container(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(
+        'browser:\n  cdp_url: "http://127.0.0.1:9222"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("AI_JOB_CDP_URL", "http://browser:9222")
+
+    settings = Settings.load(tmp_path)
+
+    assert settings.browser.cdp_url == "http://browser:9222"
+
+
+def test_cdp_url_defaults_to_config_when_env_is_absent(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "config.yaml").write_text(
+        'browser:\n  cdp_url: "http://127.0.0.1:9222"\n', encoding="utf-8"
+    )
+    monkeypatch.delenv("AI_JOB_CDP_URL", raising=False)
+
+    settings = Settings.load(tmp_path)
+
+    assert settings.browser.cdp_url == "http://127.0.0.1:9222"
+
+
 def test_cv_path_can_be_overridden_for_container(tmp_path: Path, monkeypatch) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()

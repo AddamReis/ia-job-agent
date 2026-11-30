@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import typer
@@ -18,6 +19,7 @@ from .agents.agent_runtime import run_worker_loop
 from .agents.application_worker import ApplicationWorker
 from .agents.browser_apply import BrowserApplyAgent
 from .agents.browser_readiness import ensure_browser_ready, with_browser_gate
+from .agents.site_probe import run_site_probe
 from .agents.classification_worker import ClassificationWorker, StreamingClassifier
 from .agents.submit_worker import SubmitWorker
 from .agents.company_suppression import CompanySuppressionAgent
@@ -31,6 +33,7 @@ from .core.events import Event, EventBus
 from .core.geo import normalize_location
 from .core.state import JobStatus
 from .dashboard import Dashboard
+from .execution.web.linkedin_logged import export_cookies, import_cookies
 from .execution.web.machine_pin import MachinePinStore
 from .execution.web.portal_credentials import PortalCredentialStore
 from .llm.factory import LLMRouter
@@ -80,9 +83,9 @@ def _application_worker(orchestrator: Orchestrator) -> ApplicationWorker:
     )
 
 
-def _submit_worker(orchestrator: Orchestrator) -> SubmitWorker:
+def _browser_agent(orchestrator: Orchestrator) -> BrowserApplyAgent:
     settings = orchestrator.settings
-    agent = BrowserApplyAgent(
+    return BrowserApplyAgent(
         orchestrator.repo,
         settings,
         orchestrator.profile,
@@ -92,6 +95,11 @@ def _submit_worker(orchestrator: Orchestrator) -> SubmitWorker:
         cdp_url=settings.browser.cdp_url,
         memory=orchestrator.qualification_memory,
     )
+
+
+def _submit_worker(orchestrator: Orchestrator) -> SubmitWorker:
+    settings = orchestrator.settings
+    agent = _browser_agent(orchestrator)
     return SubmitWorker(orchestrator.repo, settings, agent, orchestrator.bus)
 
 
@@ -1316,6 +1324,116 @@ def company_clear(name: str) -> None:
 
 
 app.add_typer(company_app, name="company")
+
+
+@app.command("browser-export-cookies")
+def browser_export_cookies(
+    out: str = typer.Option(
+        "data/browser_state.json", "--out", help="Arquivo JSON (ignorado pelo git)."
+    ),
+) -> None:
+    """Exporta cookies do Chrome JÁ LOGADO via CDP, sem copiar perfil cifrado."""
+    settings = _settings()
+    if not _await_logged_browser(settings):
+        raise typer.Exit(code=1)
+    destino = settings.resolve(out)
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    cookies = export_cookies(settings.browser.cdp_url, settings.browser.timeout_ms)
+    destino.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "exported_at": datetime.now(timezone.utc).isoformat(),
+                "cookies": cookies,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    console.print(
+        json.dumps({"cookies": len(cookies), "out": str(destino)}, ensure_ascii=False)
+    )
+
+
+@app.command("browser-import-cookies")
+def browser_import_cookies(
+    input_path: str = typer.Option(
+        ..., "--in", "--input", help="JSON gerado por browser-export-cookies."
+    ),
+) -> None:
+    """Importa cookies para o perfil persistente do servidor via CDP."""
+    settings = _settings()
+    if not _await_logged_browser(settings):
+        raise typer.Exit(code=1)
+    origem = settings.resolve(input_path)
+    data = json.loads(origem.read_text(encoding="utf-8"))
+    cookies = data.get("cookies", []) if isinstance(data, dict) else data
+    if not isinstance(cookies, list):
+        raise ValidationError("arquivo de cookies inválido: esperada lista em 'cookies'")
+    total = import_cookies(settings.browser.cdp_url, cookies, settings.browser.timeout_ms)
+    console.print(json.dumps({"imported": total, "from": str(origem)}, ensure_ascii=False))
+
+
+@app.command("site-probe")
+def site_probe_cmd(
+    url: str = typer.Option(..., "--url", help="URL https do formulário a sondar."),
+    company: str = typer.Option("", "--company", help="Empresa, se já conhecida."),
+    title: str = typer.Option("", "--title", help="Título usado no relatório."),
+    out: str = typer.Option("", "--out", help="Arquivo do relatório JSON."),
+    keep_memory: bool = typer.Option(
+        False,
+        "--keep-memory",
+        help="Permite usar site_patterns.json existente (padrão: isolado).",
+    ),
+) -> None:
+    """Sonda um site novo sem Submit, sem aprovação e sem gravar no banco.
+
+    A prova de capacidade é o relatório: rota, campos lidos, origem das
+    respostas e onde o agente parou por exigir decisão humana.
+    """
+    if not url.startswith("https://"):
+        console.print("[red]site-probe exige uma URL https:// canônica.[/red]")
+        raise typer.Exit(code=1)
+    settings = _settings()
+    if not _await_logged_browser(settings):
+        raise typer.Exit(code=1)
+    orchestrator = _orchestrator(settings=settings)
+    relatorio = run_site_probe(
+        _browser_agent(orchestrator),
+        settings,
+        url,
+        company=company,
+        title=title,
+        isolate_memory=not keep_memory,
+    )
+    dominio = relatorio.get("domain") or "site"
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", dominio)[:80]
+    marca = datetime.now().strftime("%Y%m%d-%H%M%S")
+    destino = settings.resolve(out or f"data/probes/site-probe-{slug}-{marca}.json")
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(
+        json.dumps(relatorio, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    console.print(
+        json.dumps(
+            {
+                "status": relatorio.get("status"),
+                "domain": dominio,
+                "route": relatorio.get("route"),
+                "novel_site": relatorio.get("novel_site"),
+                "fields": len(relatorio.get("fields", [])),
+                "answer_sources": relatorio.get("answer_sources", []),
+                "learned_sources": relatorio.get("learned_sources", []),
+                "submit_attempted": relatorio.get("submit", {}).get("attempted"),
+                "out": str(destino),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    if relatorio.get("status") not in {"ok", "needs_human"}:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

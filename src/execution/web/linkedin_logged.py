@@ -110,6 +110,106 @@ def wait_for_cdp(
         esperar(min(intervalo, restante))
 
 
+_COOKIE_FIELDS = (
+    "name",
+    "value",
+    "domain",
+    "path",
+    "expires",
+    "httpOnly",
+    "secure",
+    "sameSite",
+)
+
+
+def export_cookies(cdp_url: str, timeout_ms: int = 30000) -> list[dict[str, Any]]:
+    """Lê cookies do perfil JÁ LOGADO pelo CDP, sem copiar arquivos cifrados.
+
+    Os valores não são registrados em log: apenas a quantidade e os domínios.
+    O arquivo de saída fica em ``data/`` (ignorado pelo git).
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:  # pragma: no cover
+        raise LoggedBrowserUnavailable("playwright não instalado") from exc
+
+    driver = sync_playwright().start()
+    navegador = driver.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
+    cookies: list[dict[str, Any]] = []
+    vistos: set[tuple[str, str, str]] = set()
+    dominios: set[str] = set()
+    for contexto in navegador.contexts:
+        for cookie in contexto.cookies():
+            bruto = dict(cookie)
+            chave = (
+                str(bruto.get("domain") or ""),
+                str(bruto.get("name") or ""),
+                str(bruto.get("path") or ""),
+            )
+            if not all(chave) or chave in vistos:
+                continue
+            vistos.add(chave)
+            dominios.add(chave[0].lstrip("."))
+            cookies.append({campo: bruto[campo] for campo in _COOKIE_FIELDS if campo in bruto})
+    log_event(
+        "browser_cookies_exported",
+        cdp_url=cdp_url,
+        cookies=len(cookies),
+        domains=len(dominios),
+    )
+    return cookies
+
+
+def import_cookies(
+    cdp_url: str, cookies: list[dict[str, Any]], timeout_ms: int = 30000
+) -> int:
+    """Injeta cookies exportados no perfil persistente do servidor via CDP.
+
+    Nunca grava valor de cookie em log. Session cookies sobrevivem apenas até o
+    servidor de cada portal invalidar a sessão; a validação visual continua
+    obrigatória no primeiro login.
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:  # pragma: no cover
+        raise LoggedBrowserUnavailable("playwright não instalado") from exc
+
+    normalizados: list[dict[str, Any]] = []
+    dominios: set[str] = set()
+    for bruto in cookies:
+        item = {campo: bruto[campo] for campo in _COOKIE_FIELDS if campo in bruto}
+        dominio = str(item.get("domain") or "").strip().lstrip(".")
+        nome = str(item.get("name") or "").strip()
+        if not dominio or not nome:
+            continue
+        item["domain"] = dominio
+        if not str(item.get("path") or "").startswith("/"):
+            item["path"] = "/"
+        if "expires" in item:
+            try:
+                item["expires"] = int(float(item["expires"]))
+            except (TypeError, ValueError):
+                item.pop("expires", None)
+        normalizados.append(item)
+        dominios.add(dominio)
+    if not normalizados:
+        raise LoggedBrowserUnavailable("nenhum cookie válido no arquivo de entrada")
+
+    driver = sync_playwright().start()
+    navegador = driver.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
+    contextos = navegador.contexts
+    if not contextos:
+        raise LoggedBrowserUnavailable("nenhum contexto disponível para importar cookies")
+    contextos[0].add_cookies(normalizados)
+    log_event(
+        "browser_cookies_imported",
+        cdp_url=cdp_url,
+        cookies=len(normalizados),
+        domains=len(dominios),
+    )
+    return len(normalizados)
+
+
 class LinkedInLoggedBrowser:
     def __init__(self, cdp_url: str = "http://127.0.0.1:9222", timeout_ms: int = 60000) -> None:
         self.cdp_url = cdp_url

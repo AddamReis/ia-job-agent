@@ -583,6 +583,13 @@ class BrowserApplyAgent:
     def job_url(job: JobOpportunity) -> str:
         # Cada plataforma tem URL canônica própria. Nunca reconstruir a URL de
         # uma fonte estranha a partir de dígitos (isso apontaria para o LinkedIn).
+        if job.source == "probe":
+            # Sonda de site novo: usa a URL fornecida pelo operador, sem banco,
+            # sem ID do LinkedIn e sem qualquer reconstrução sintética.
+            url = (job.external_apply_url or job.url or "").strip()
+            if not url.startswith("https://"):
+                raise ValidationError("site-probe exige URL https canônica")
+            return url
         if job.source == "jobgether" or "jobgether.com/offer/" in (job.url or ""):
             # O offer da Jobgether é só o anúncio: o formulário real está no
             # link externo capturado na descoberta. Abrir direto nele evita
@@ -883,9 +890,25 @@ class BrowserApplyAgent:
         return re.sub(r"\W+", " ", " ".join(labels).lower()).strip()[:300]
 
     @staticmethod
+    def _is_submit_label(label: str) -> bool:
+        """Barra clique de envio final disfarçado de CTA de landing."""
+        texto = re.sub(r"\s+", " ", str(label or "").strip())
+        return bool(
+            re.search(
+                r"\bsubmit\b|\benviar candidatura\b|\benviar aplica[cç][aã]o\b|"
+                r"\bsend application\b|\bfinalizar\b|\bconfirm application\b|"
+                r"\bsubmit application\b",
+                texto,
+                re.I,
+            )
+        )
+
+    @staticmethod
     def _is_apply_cta_label(label: str) -> bool:
         """Reconhece CTA de candidatura, sem confundir com login/OAuth."""
         texto = re.sub(r"\s+", " ", str(label or "").strip())
+        if BrowserApplyAgent._is_submit_label(texto):
+            return False
         if re.search(
             r"linkedin|indeed|google|facebook|apple|oauth|sign in|iniciar sess|login",
             texto,
@@ -1500,6 +1523,7 @@ class BrowserApplyAgent:
                 for item in botoes
                 if not sociais.search(str(item.get("text", "")))
                 and not irrelevantes.search(str(item.get("text", "")))
+                and not self._is_submit_label(str(item.get("text", "")))
                 and (
                     url_atual,
                     self._normalize_landing_signature([str(item.get("text", ""))]),
@@ -2692,6 +2716,141 @@ class BrowserApplyAgent:
         if self.bus:
             self.bus.emit("application.prepared", company=job.company, title=job.title)
         return approval
+
+    def probe(self, job: JobOpportunity, *, knowledge: dict[str, Any] | None = None,
+              patterns: SitePatternStore | None = None) -> dict[str, Any]:
+        """Lê um portal e suas decisões SEM Submit, aprovação ou gravação.
+
+        É a base do comando ``site-probe``: prova que o agente consegue abrir um
+        site nunca visto, interpretar campos e parar embarcado onde a resposta
+        exige humano. Nenhum ``repo.update_*``, ``create_approval`` ou
+        ``patterns.record*`` é chamado aqui.
+        """
+        if not (job.external_apply_url or job.url):
+            raise ValidationError("site-probe exige URL de candidatura")
+        knowledge = dict(knowledge or {})
+        page: Any = None
+        campos: list[dict[str, Any]] = []
+        steps: list[PreparedStep] = []
+        final_snapshot: dict[str, Any] = {}
+        visiveis: list[dict[str, Any]] = []
+        status = "ok"
+        detalhes = ""
+        rotulo_observacao = ""
+        original_patterns = self.patterns
+        original_resume = getattr(self, "_handle_resume", None)
+        original_challenges = getattr(self, "challenges", None)
+        original_pendentes = list(getattr(self, "_pending_ui_actions", []) or [])
+        try:
+            if patterns is not None:
+                self.patterns = patterns
+            # Sonda não faz upload de CV nem tenta CAPTCHA/MFA: barreiras viram
+            # `needs_human` explícito no relatório, nunca ação autonoma.
+            self.challenges = None
+            self._pending_ui_actions = []
+            self._consent_authorized = False
+            self._active_job = job
+            self._handle_resume = (
+                lambda pagina, snapshot: (pagina, snapshot, "skipped_by_probe")
+            )
+            page, snapshot, observation = self._open(job)
+            rotulo_observacao = str(observation.label or "")
+            snapshot["job_text"] = job.description or ""
+
+            def capturar(
+                step: PreparedStep, _pagina: Any, snap: dict[str, Any]
+            ) -> None:
+                brutos: dict[int, dict[str, Any]] = {}
+                for bruto in snap.get("fields", []) or []:
+                    try:
+                        brutos[int(bruto.get("index"))] = bruto
+                    except (TypeError, ValueError, KeyError):
+                        continue
+                for decisao in step.decisions:
+                    bruto = brutos.get(decisao.index, {})
+                    campos.append(
+                        {
+                            "step": step.number,
+                            "label": str(
+                                bruto.get("label") or decisao.signature or ""
+                            )[:160],
+                            "signature": decisao.signature,
+                            "kind": decisao.kind,
+                            "required": bool(decisao.required),
+                            "category": decisao.category,
+                            "source": str(decisao.source or "")[:40],
+                            "options": [
+                                str(opcao)[:120]
+                                for opcao in (bruto.get("options") or [])[:20]
+                            ],
+                        }
+                    )
+
+            steps = self._walk_steps(page, job, on_step=capturar, allow_submit=False)
+            final_snapshot = snapshot_form(page)
+            try:
+                visiveis = visible_buttons(page)
+            except Exception:
+                visiveis = []
+        except HumanActionRequired as exc:
+            status = "needs_human"
+            detalhes = f"{exc.reason}: {exc.details or ''}".strip(": ")
+        except (BlockedByPlatformError, JobUnavailable, ValidationError) as exc:
+            status = "blocked"
+            detalhes = f"{type(exc).__name__}: {exc}"
+        finally:
+            self.patterns = original_patterns
+            self.challenges = original_challenges
+            self._pending_ui_actions = original_pendentes
+            self._active_job = None
+            self._consent_authorized = False
+            if original_resume is None:
+                if hasattr(self, "_handle_resume"):
+                    delattr(self, "_handle_resume")
+            else:
+                self._handle_resume = original_resume
+            if page is not None:
+                self.browser.close_tab(page)
+
+        url_pagina = str(getattr(page, "url", "") or "") if page is not None else ""
+        final_url = str(final_snapshot.get("url") or url_pagina or "")
+        fontes = sorted({campo["source"] for campo in campos if campo["source"]})
+        relatorio: dict[str, Any] = {
+            "url": job.external_apply_url or job.url,
+            "final_url": final_url,
+            "domain": domain_of(final_url) or domain_of(job.external_apply_url or job.url),
+            "title": str(final_snapshot.get("title") or "")[:240],
+            "route": knowledge.get("route", "unknown"),
+            "known_portal": bool(knowledge.get("known_portal", False)),
+            "learned_route": bool(knowledge.get("learned_route", False)),
+            "memory_isolated": patterns is not None,
+            "resume_upload": "skipped_by_probe",
+            "submit": {"attempted": False, "confirmation": "not_attempted"},
+            "status": status,
+            "details": detalhes[:400],
+            "steps": len(steps),
+            "landing_observation": rotulo_observacao,
+            "answer_sources": fontes,
+            "learned_sources": [fonte for fonte in fontes if fonte == "learned"],
+            "fields": campos,
+            "visible_buttons": [
+                str(item.get("text") or item.get("aria") or "")[:120]
+                for item in visiveis
+                if str(item.get("text") or item.get("aria") or "").strip()
+            ][:40],
+        }
+        log_event(
+            "site_probe_completed",
+            domain=relatorio["domain"],
+            route=relatorio["route"],
+            known_portal=relatorio["known_portal"],
+            learned_route=relatorio["learned_route"],
+            status=status,
+            fields=len(campos),
+            steps=len(steps),
+            submit_attempted=False,
+        )
+        return relatorio
 
     def confirm(self, approval: ApprovalRequest) -> bool:
         """Pergunta ao humano. Não persiste a decisão (uso legado)."""

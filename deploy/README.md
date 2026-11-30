@@ -1,7 +1,7 @@
 # Deploys por serviço
 
-Cada serviço tem seu YAML. O discovery é o único que sobe automaticamente no
-DGX Spark; classificação e apply ficam manuais até a arquitetura estabilizar.
+Cada serviço tem seu YAML. O discovery sobe automaticamente no DGX Spark;
+a classificação é manual e o apply sobe com browser sidecar em `deploy/apply.yaml`.
 
 ```bash
 # DGX Spark — robô de dados (4 execuções/dia, 10h/12h30/15h/18h30, America/Sao_Paulo)
@@ -97,6 +97,65 @@ No SQLite legado também aplica as migrations incrementais de colunas ausentes
 - localizações da busca (config.yaml).
 
 Edições feitas pelo operador no JSON do portal **nunca** são sobrescritas.
+
+## Apply no Docker (browser persistente)
+
+O apply-agent saiu da máquina do operador. Ele sobe no Spark com um browser
+sidecar e perfil persistente em volume; o CDP **não** é publicado.
+
+```bash
+# DGX Spark — sobe Postgres + browser + worker de envio autorizado
+docker compose --env-file .env -p deploy \
+  -f deploy/postgres.yaml -f deploy/apply.yaml up -d --build --wait
+
+# Acompanhar
+docker compose --env-file .env -p deploy \
+  -f deploy/postgres.yaml -f deploy/apply.yaml ps
+docker logs -f ia-job-agent-apply
+```
+
+O worker só envia vagas com `APPROVED` persistido na PWA. O gate humano e a
+trava de concorrência do outbox continuam os mesmos.
+
+### Cookies e configurações da máquina antiga
+
+Não copie o perfil do Chrome do Windows: os cookies usam DPAPI/App-Bound
+Encryption. Exporte pelo CDP e importe no browser do servidor:
+
+```bash
+# Na máquina com o Chrome debug logado (127.0.0.1:9222)
+python -m src.cli browser-export-cookies --out data/browser_state.json
+
+# Copie o JSON para /home/addam/ia-job-agent/data/ no Spark, depois:
+docker compose --env-file .env -p deploy \
+  -f deploy/postgres.yaml -f deploy/apply.yaml run --rm apply \
+  python -m src.cli browser-import-cookies --in /app/data/browser_state.json
+```
+
+O JSON fica em `data/` (ignorado pelo git) e nunca é logado. Sessões copiadas
+podem ser invalidadas pelo portal; se isso acontecer, faça login único no
+perfil do servidor:
+
+```bash
+# Do seu terminal, com o compose acima rodando:
+ssh -L 6080:127.0.0.1:6080 addam@dgx-spark
+# Abra http://127.0.0.1:6080 no navegador e autentique LinkedIn/Google/portais.
+# Não feche o container; o perfil fica em browser_profile.
+```
+
+### Prova de site nunca visto
+
+```bash
+docker compose --env-file .env -p deploy \
+  -f deploy/postgres.yaml -f deploy/apply.yaml run --rm apply \
+  python -m src.cli site-probe --url https://ats-novo-exemplo.com/apply
+```
+
+Por padrão a memória `site_patterns.json` é isolada, então o domínio é tratado
+como novo mesmo que já exista um padrão salvo. O relatório em `data/probes/`
+traz `novel_site`, `route`, campos lidos, origem das respostas e
+`submit.attempted=false`. Status `needs_human` é desfecho válido: significa que
+o agente parou em autorização/senha/CAPTCHA/termos em vez de inventar.
 
 ## CI/CD
 

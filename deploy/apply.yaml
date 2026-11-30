@@ -1,15 +1,65 @@
-# Apply-agent (Chrome logado via CDP) — permanece na máquina do operador.
-# Perfil "manual": nunca sobe junto com o discovery no DGX Spark.
+# Apply-agent no DGX Spark com browser sidecar persistente.
+# Subir SEMPRE junto com postgres.yaml: o outbox e a trava de concorrência
+# ficam no mesmo Postgres usado pelo discovery/review.
+#
+#   docker compose --env-file .env -p deploy \
+#     -f deploy/postgres.yaml -f deploy/apply.yaml up -d --build --wait
+#
+# CDP 9222 NÃO é publicado. noVNC fica só em 127.0.0.1:6080 do Spark;
+# para o login único use: ssh -L 6080:127.0.0.1:6080 addam@dgx-spark
 services:
-  apply:
-    image: ia-job-agent:latest
-    container_name: ia-job-agent-apply
-    profiles: ["manual"]
-    working_dir: /app
-    network_mode: host
-    command: ["python", "-m", "src.cli", "browser-apply", "--prepare-only"]
+  browser:
+    build:
+      context: ./browser
+      dockerfile: Dockerfile
+    image: ia-job-browser:latest
+    container_name: ia-job-browser
+    restart: unless-stopped
     environment:
       TZ: America/Sao_Paulo
     volumes:
+      # Perfil Chrome sobrevive a restart/rebuild: cookies e sessões ficam aqui.
+      - browser_profile:/profile
+    shm_size: 2gb
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9222/json/version | grep -q Browser"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    ports:
+      # Login manual por túnel SSH; nunca 0.0.0.0 e nunca Tailscale redirect.
+      - "127.0.0.1:6080:6080"
+
+  apply:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ia-job-agent:latest
+    container_name: ia-job-agent-apply
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python", "-m", "src.cli", "apply-submit-serve"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      browser:
+        condition: service_healthy
+    environment:
+      TZ: America/Sao_Paulo
+      AI_JOB_BROWSER_SOURCE: ""
+      AI_JOB_CDP_URL: "http://browser:9222"
+      AI_JOB_DATABASE_URL: ${AI_JOB_DATABASE_URL:-}
+      AI_JOB_CV_PATH: "/app/data/cv/Addam dos Reis Oliveira - Software Engineer.pdf"
+    volumes:
       - ../data:/app/data
       - ../config:/app/config:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'src.cli apply-submit-serve' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  browser_profile:
