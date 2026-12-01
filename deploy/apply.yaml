@@ -78,6 +78,10 @@ services:
       retries: 3
       start_period: 60s
     networks:
+      # ``default`` garante a resolução de ``postgres`` mesmo quando o CI do
+      # discovery recria o Postgres usando apenas deploy/postgres.yaml (que não
+      # conhece a apply_net). ``apply_net`` é necessária para o browser fixo.
+      - default
       - apply_net
 
 volumes:
