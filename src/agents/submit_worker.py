@@ -9,7 +9,10 @@ não há retry automático nem tentativa de burla.
 """
 from __future__ import annotations
 
+import json
+import os
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from ..core.config import Settings
@@ -31,6 +34,8 @@ from .qualification import (
 
 CONSUMER = "apply_submit"
 EVENT_TYPE = "review.approved"
+PAUSE_FILE_ENV = "AI_JOB_AUTO_APPROVE_PAUSE_FILE"
+PAUSE_FILE_DEFAULT = "data/auto_approve_pause.json"
 
 
 def submit_preflight(
@@ -101,13 +106,57 @@ class SubmitWorker:
         self.bus = bus
         # Circuit breaker do autoenvio: uma barreira de sessão (login/CAPTCHA)
         # pausa novas aprovações automáticas para não drenar a fila QUALIFIED
-        # enquanto o navegador não estiver realmente autenticado.
+        # enquanto o navegador não estiver realmente autenticado. O estado fica
+        # em disco para sobreviver a restart/redeploy do container.
+        caminho = os.getenv(PAUSE_FILE_ENV) or settings.resolve(PAUSE_FILE_DEFAULT)
+        self._pause_path = Path(caminho)
         self._auto_pause_until: datetime | None = None
         self._auto_pause_reason = ""
+        self._load_pause_state()
+
+    def _load_pause_state(self) -> None:
+        """Recupera a pausa persistida; expirada é descartada."""
+        try:
+            conteudo = self._pause_path.read_text(encoding="utf-8")
+        except OSError:
+            # Arquivo ausente não apaga uma pausa recém-criada em memória.
+            return
+        try:
+            dados = json.loads(conteudo)
+            ate = datetime.fromisoformat(str(dados["until"]))
+        except (ValueError, TypeError, KeyError):
+            return
+        if ate > datetime.now():
+            self._auto_pause_until = ate
+            self._auto_pause_reason = str(dados.get("reason", ""))[:500]
+        else:
+            self._auto_pause_until = None
+            self._auto_pause_reason = ""
+            try:
+                self._pause_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _pause_auto_approval(self, reason: str, minutes: int = 30) -> None:
         self._auto_pause_until = datetime.now() + timedelta(minutes=minutes)
         self._auto_pause_reason = reason
+        try:
+            self._pause_path.parent.mkdir(parents=True, exist_ok=True)
+            self._pause_path.write_text(
+                json.dumps(
+                    {
+                        "until": self._auto_pause_until.isoformat(),
+                        "reason": reason[:500],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            log_event(
+                "submit_worker_auto_approve_pause_persist_failed",
+                error=str(exc)[:200],
+            )
         log_event(
             "submit_worker_auto_approve_paused",
             reason=reason[:500],
@@ -122,6 +171,7 @@ class SubmitWorker:
         deixou de ser APPLY não entra em um laço de FAILED a cada ciclo.
         Aprovação REJECTED (decisão humana explícita) nunca é sobreposta.
         """
+        self._load_pause_state()
         if self._auto_pause_until is not None and datetime.now() < self._auto_pause_until:
             return 0
         threshold = int(

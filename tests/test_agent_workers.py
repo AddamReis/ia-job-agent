@@ -25,6 +25,14 @@ from src.models.domain import ApprovalRequest, Company, JobOpportunity, Qualific
 from src.shared.seed import TRUSTED_PORTALS
 
 
+@pytest.fixture(autouse=True)
+def _pause_state_isolado(tmp_path, monkeypatch):
+    """Cada teste usa um arquivo de pausa proprio (sem estado entre testes)."""
+    monkeypatch.setenv(
+        "AI_JOB_AUTO_APPROVE_PAUSE_FILE", str(tmp_path / "auto_approve_pause.json")
+    )
+
+
 def _settings() -> Settings:
     return Settings.load()
 
@@ -699,18 +707,16 @@ def test_auto_approval_pauses_after_login_barrier() -> None:
                 "login", "o portal pediu login; faça login no navegador"
             )
 
-    worker = SubmitWorker(repo, _settings(), LoginBarrierAgent())
-    worker.run()
+    SubmitWorker(repo, _settings(), LoginBarrierAgent()).run()
     assert job.status == JobStatus.REQUIRES_HUMAN_ACTION
 
     outra = _high_score_job()
     repo.jobs[outra.id] = outra
     agent = RecordingSubmitAgent()
-    worker.apply_agent = agent
 
-    counters = worker.run()
+    # Um NOVO worker (equivalente a restart do container) deve continuar pausado.
+    counters = SubmitWorker(repo, _settings(), agent).run()
 
-    # Sessão inválida: o segundo ciclo não pode aprovar/drenar outra vaga.
     assert outra.id not in repo.approvals
     assert agent.calls == []
     assert counters["events"] == 0
