@@ -716,6 +716,33 @@ def test_auto_approval_pauses_after_login_barrier() -> None:
     assert counters["events"] == 0
 
 
+def test_auto_approval_pauses_after_redirect_loop() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+
+    class RedirectAgent:
+        def submit(self, *_args, **_kwargs):
+            raise HumanActionRequired(
+                "landing externa",
+                "erro de redirecionamento infinito (ERR_TOO_MANY_REDIRECTS) do LinkedIn",
+            )
+
+    worker = SubmitWorker(repo, _settings(), RedirectAgent())
+    worker.run()
+    assert job.status == JobStatus.REQUIRES_HUMAN_ACTION
+
+    outra = _high_score_job()
+    repo.jobs[outra.id] = outra
+    agent = RecordingSubmitAgent()
+    worker.apply_agent = agent
+
+    counters = worker.run()
+
+    assert outra.id not in repo.approvals
+    assert agent.calls == []
+    assert counters["events"] == 0
+
+
 def test_auto_approval_sends_one_high_score_job_per_cycle() -> None:
     primeira = _high_score_job()
     segunda = _high_score_job()

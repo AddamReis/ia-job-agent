@@ -271,8 +271,17 @@ class SubmitWorker:
                 self.repo.update_job(job)
                 self.repo.ack_agent_event(event_id, status="ACK", error=motivo[:2000])
                 counters["blocked"] += 1
-                if str(exc.reason).lower() in {"login", "credencial", "autenticação"}:
-                    self._pause_auto_approval(f"login/credencial: {exc.reason}")
+                barreira = str(exc.reason).lower() in {
+                    "login",
+                    "credencial",
+                    "autenticação",
+                    "landing externa",
+                }
+                detalhes = str(exc.details or "").lower()
+                if "redirect" in detalhes or "redirecion" in detalhes:
+                    barreira = True
+                if barreira:
+                    self._pause_auto_approval(f"sessão/landing: {exc.reason}")
                 log_event(
                     "submit_worker_human_action_required",
                     job_id=job_id,
