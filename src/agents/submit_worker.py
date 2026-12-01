@@ -9,6 +9,7 @@ não há retry automático nem tentativa de burla.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.config import Settings
@@ -98,6 +99,20 @@ class SubmitWorker:
         self.settings = settings
         self.apply_agent = apply_agent
         self.bus = bus
+        # Circuit breaker do autoenvio: uma barreira de sessão (login/CAPTCHA)
+        # pausa novas aprovações automáticas para não drenar a fila QUALIFIED
+        # enquanto o navegador não estiver realmente autenticado.
+        self._auto_pause_until: datetime | None = None
+        self._auto_pause_reason = ""
+
+    def _pause_auto_approval(self, reason: str, minutes: int = 30) -> None:
+        self._auto_pause_until = datetime.now() + timedelta(minutes=minutes)
+        self._auto_pause_reason = reason
+        log_event(
+            "submit_worker_auto_approve_paused",
+            reason=reason[:500],
+            minutes=minutes,
+        )
 
     def auto_approve(self) -> int:
         """Aprova e enfileira vagas QUALIFIED com score alto, sem clique humano.
@@ -107,12 +122,16 @@ class SubmitWorker:
         deixou de ser APPLY não entra em um laço de FAILED a cada ciclo.
         Aprovação REJECTED (decisão humana explícita) nunca é sobreposta.
         """
+        if self._auto_pause_until is not None and datetime.now() < self._auto_pause_until:
+            return 0
         threshold = int(
             getattr(self.settings.approval, "auto_approve_min_score", 0) or 0
         )
         if threshold <= 0:
             return 0
-        limite = max(1, int(self.settings.limits.max_applications_per_run or 1))
+        # Uma vaga por ciclo: se a sessão estiver inválida, no máximo uma vaga
+        # sai de QUALIFIED antes de o circuit breaker pausar novas tentativas.
+        limite = 1
         aprovadas = 0
         for job in self.repo.list_jobs(status=JobStatus.QUALIFIED):
             if aprovadas >= limite:
@@ -252,6 +271,8 @@ class SubmitWorker:
                 self.repo.update_job(job)
                 self.repo.ack_agent_event(event_id, status="ACK", error=motivo[:2000])
                 counters["blocked"] += 1
+                if str(exc.reason).lower() in {"login", "credencial", "autenticação"}:
+                    self._pause_auto_approval(f"login/credencial: {exc.reason}")
                 log_event(
                     "submit_worker_human_action_required",
                     job_id=job_id,
@@ -266,6 +287,7 @@ class SubmitWorker:
                 self.repo.update_job(job)
                 self.repo.ack_agent_event(event_id, status="ACK", error=motivo)
                 counters["blocked"] += 1
+                self._pause_auto_approval("bloqueio do portal")
                 log_event(
                     "submit_worker_blocked_by_platform",
                     job_id=job_id,

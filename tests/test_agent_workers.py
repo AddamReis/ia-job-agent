@@ -206,6 +206,9 @@ class RecordingSubmitAgent:
 
     def submit(self, job: JobOpportunity, approval: ApprovalRequest, *, confirmed: bool = False):
         self.calls.append((job, approval, confirmed))
+        # Espelha o BrowserApplyAgent: o envio confirmado encerra a vaga.
+        job.status = JobStatus.SUBMITTED
+        job.has_applied = True
         return object()
 
 
@@ -684,4 +687,50 @@ def test_human_action_job_can_resume_applying() -> None:
     from src.core.state import can_transition
 
     assert can_transition(JobStatus.REQUIRES_HUMAN_ACTION, JobStatus.APPLYING)
+
+
+def test_auto_approval_pauses_after_login_barrier() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+
+    class LoginBarrierAgent:
+        def submit(self, *_args, **_kwargs):
+            raise HumanActionRequired(
+                "login", "o portal pediu login; faça login no navegador"
+            )
+
+    worker = SubmitWorker(repo, _settings(), LoginBarrierAgent())
+    worker.run()
+    assert job.status == JobStatus.REQUIRES_HUMAN_ACTION
+
+    outra = _high_score_job()
+    repo.jobs[outra.id] = outra
+    agent = RecordingSubmitAgent()
+    worker.apply_agent = agent
+
+    counters = worker.run()
+
+    # Sessão inválida: o segundo ciclo não pode aprovar/drenar outra vaga.
+    assert outra.id not in repo.approvals
+    assert agent.calls == []
+    assert counters["events"] == 0
+
+
+def test_auto_approval_sends_one_high_score_job_per_cycle() -> None:
+    primeira = _high_score_job()
+    segunda = _high_score_job()
+    repo = StubRepo([primeira, segunda], [_trusted()])
+    agent = RecordingSubmitAgent()
+    worker = SubmitWorker(repo, _settings(), agent)
+
+    worker.run()
+
+    assert primeira.id in repo.approvals
+    assert segunda.id not in repo.approvals
+    assert [item[0].id for item in agent.calls] == [primeira.id]
+
+    worker.run()
+
+    assert segunda.id in repo.approvals
+    assert [item[0].id for item in agent.calls] == [primeira.id, segunda.id]
 
