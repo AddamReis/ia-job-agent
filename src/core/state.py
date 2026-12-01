@@ -82,7 +82,8 @@ _ALLOWED: dict[JobStatus, set[JobStatus]] = {
         JobStatus.APPLYING,
         JobStatus.WAITING_DEVICE,  # permite reenfileirar após falha transitória
     },
-    JobStatus.REQUIRES_HUMAN_ACTION: {JobStatus.SUBMITTED},
+    # Depois que o humano resolve a pendência, a vaga pode voltar ao envio.
+    JobStatus.REQUIRES_HUMAN_ACTION: {JobStatus.SUBMITTED, JobStatus.APPLYING},
     JobStatus.REJECTED_BY_FILTER: set(),
     # Histórico é terminal: nunca volta a ser analisado automaticamente.
     JobStatus.EXPIRED: set(),

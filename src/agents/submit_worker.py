@@ -14,7 +14,7 @@ from typing import Any
 from ..core.config import Settings
 from ..core.events import EventBus
 from ..core.logging import log_event
-from ..core.errors import JobUnavailable
+from ..core.errors import BlockedByPlatformError, HumanActionRequired, JobUnavailable
 from ..core.state import JobStatus
 from ..models.domain import ApprovalRequest, JobOpportunity
 from ..storage.database import Repository
@@ -99,11 +99,81 @@ class SubmitWorker:
         self.apply_agent = apply_agent
         self.bus = bus
 
+    def auto_approve(self) -> int:
+        """Aprova e enfileira vagas QUALIFIED com score alto, sem clique humano.
+
+        Só publica o evento depois de repetir as mesmas revalidações do envio:
+        assim uma vaga fora da janela, com moeda inválida ou classificação que
+        deixou de ser APPLY não entra em um laço de FAILED a cada ciclo.
+        Aprovação REJECTED (decisão humana explícita) nunca é sobreposta.
+        """
+        threshold = int(
+            getattr(self.settings.approval, "auto_approve_min_score", 0) or 0
+        )
+        if threshold <= 0:
+            return 0
+        limite = max(1, int(self.settings.limits.max_applications_per_run or 1))
+        aprovadas = 0
+        for job in self.repo.list_jobs(status=JobStatus.QUALIFIED):
+            if aprovadas >= limite:
+                break
+            score = job.score or 0
+            if score < threshold:
+                continue
+            if job.has_applied or self.repo.has_application_for(job.id):
+                continue
+            if stale_reason(job, self.settings) is not None:
+                continue
+            approval = self.repo.get_approval_for_job(job.id)
+            if approval is not None and approval.status == "REJECTED":
+                continue
+            if approval is None:
+                approval = ApprovalRequest(
+                    trace_id=job.trace_id,
+                    opportunity_id=job.id,
+                    company=job.company,
+                    title=job.title,
+                    score=job.score,
+                    summary=(
+                        f"autoaprovação: score {score} >= {threshold}, "
+                        "sem pendências humanas conhecidas"
+                    ),
+                )
+                self.repo.create_approval(approval)
+            if approval.status != "APPROVED":
+                resolvida = self.repo.resolve_approval(approval.id, True)
+                approval = resolvida or approval
+            bloqueio = submit_preflight(job, approval, self.settings, self.repo)
+            if bloqueio:
+                log_event(
+                    "submit_worker_auto_approve_skipped",
+                    job_id=job.id,
+                    score=score,
+                    reason=bloqueio,
+                )
+                continue
+            self.repo.publish_agent_event(
+                CONSUMER, EVENT_TYPE, job.id, {"approval_id": approval.id}
+            )
+            aprovadas += 1
+            log_event(
+                "submit_worker_auto_approved",
+                job_id=job.id,
+                score=score,
+                threshold=threshold,
+                company=job.company,
+            )
+        return aprovadas
+
     def run(self, limit: int | None = None) -> dict[str, int]:
         # A vaga pode envelhecer enquanto esperava o clique na PWA. Antes de
         # consumir o outbox, encerra o que saiu da janela para que a fila e os
         # contadores da PWA deixem de exibi-la como autorizável.
         expire_stale_jobs(self.repo, self.settings)
+        # Autoenvio: score alto dispensa o clique; o pré-flight é repetido aqui
+        # para não enfileirar vaga inelegível e o envio em si continua passando
+        # pelo gate de campos sensíveis/CAPTCHA.
+        self.auto_approve()
         eventos = self.repo.claim_agent_events(CONSUMER, limit=max(20, limit or 0))
         counters = {
             "events": len(eventos),
@@ -172,7 +242,48 @@ class SubmitWorker:
                     reason=str(exc)[:200],
                 )
                 continue
+            except HumanActionRequired as exc:
+                # Campo sensível sem evidência (salário, autorização, termo):
+                # não é erro do agente nem envio confirmado. A vaga sai da fila
+                # automática e espera o humano; o evento é ACK para não poluir
+                # a aba de erros nem reenfileirar em laço.
+                motivo = f"{exc.reason}: {exc.details or 'sem detalhes'}"
+                job.status = JobStatus.REQUIRES_HUMAN_ACTION
+                self.repo.update_job(job)
+                self.repo.ack_agent_event(event_id, status="ACK", error=motivo[:2000])
+                counters["blocked"] += 1
+                log_event(
+                    "submit_worker_human_action_required",
+                    job_id=job_id,
+                    approval_id=approval.id,
+                    reason=motivo[:500],
+                )
+                continue
+            except BlockedByPlatformError as exc:
+                # CAPTCHA/MFA/verificação: exige o humano no navegador logado.
+                motivo = str(exc)[:2000]
+                job.status = JobStatus.REQUIRES_HUMAN_ACTION
+                self.repo.update_job(job)
+                self.repo.ack_agent_event(event_id, status="ACK", error=motivo)
+                counters["blocked"] += 1
+                log_event(
+                    "submit_worker_blocked_by_platform",
+                    job_id=job_id,
+                    approval_id=approval.id,
+                    reason=motivo[:500],
+                )
+                continue
             except Exception as exc:
+                # Falha inesperada não pode deixar a vaga QUALIFIED: senão o
+                # autoenvio a reenfileiraria a cada ciclo. FAILED preserva o
+                # motivo e permite reabrir explicitamente após análise.
+                if job.status in {
+                    JobStatus.QUALIFIED,
+                    JobStatus.PENDING_APPROVAL,
+                    JobStatus.APPLYING,
+                }:
+                    job.status = JobStatus.FAILED
+                    self.repo.update_job(job)
                 self.repo.ack_agent_event(
                     event_id, status="FAILED", error=f"{type(exc).__name__}: {exc}"
                 )
@@ -186,10 +297,21 @@ class SubmitWorker:
                 continue
 
             if application is None:
+                # O portal não confirmou o envio: a candidatura pode ter sido
+                # aceita. Não reenviar às cegas; pede verificação humana.
+                job.status = JobStatus.REQUIRES_HUMAN_ACTION
+                self.repo.update_job(job)
                 self.repo.ack_agent_event(
-                    event_id, status="FAILED", error="envio não confirmado pelo portal"
+                    event_id,
+                    status="ACK",
+                    error="envio não confirmado pelo portal; verificar manualmente",
                 )
                 counters["blocked"] += 1
+                log_event(
+                    "submit_worker_unconfirmed",
+                    job_id=job_id,
+                    approval_id=approval.id,
+                )
                 continue
 
             anexar = getattr(self.repo, "attach_evidence_to_review_decision", None)

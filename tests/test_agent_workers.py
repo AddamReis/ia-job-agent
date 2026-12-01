@@ -17,7 +17,7 @@ from src.agents.classification_worker import (
 )
 from src.agents.submit_worker import SubmitWorker, submit_preflight
 from src.core.config import Settings
-from src.core.errors import JobUnavailable
+from src.core.errors import BlockedByPlatformError, HumanActionRequired, JobUnavailable
 from src.core.events import EventBus
 from src.core.state import JobStatus
 from src.execution.web.site_patterns import SitePatternStore
@@ -101,6 +101,22 @@ class StubRepo:
         return next(
             (item for item in self.approvals.values() if item.id == approval_id), None
         )
+
+    def create_approval(self, approval: ApprovalRequest) -> None:
+        self.approvals[approval.opportunity_id] = approval
+
+    def resolve_approval(
+        self, approval_id: str, approved: bool
+    ) -> ApprovalRequest | None:
+        item = self.get_approval(approval_id)
+        if item is None:
+            return None
+        item.status = "APPROVED" if approved else "REJECTED"
+        item.resolved_at = datetime.now()
+        return item
+
+    def update_approval(self, approval: ApprovalRequest) -> None:
+        self.approvals[approval.opportunity_id] = approval
 
     @staticmethod
     def agent_event_id(consumer: str, event_type: str, job_id: str) -> str:
@@ -564,4 +580,108 @@ def test_submit_preflight_rejects_partial_remote_and_hybrid_description() -> Non
     bloqueio = submit_preflight(job, approval, _settings(), repo)
     assert bloqueio is not None
     assert "remoto" in bloqueio
+
+
+def _high_score_job() -> JobOpportunity:
+    job = _job("BairesDev", "Senior .NET Developer", status=JobStatus.QUALIFIED)
+    job.score = 96
+    job.qualification = QualificationResult(
+        score=96, breakdown={}, decision="APPLY", reasons=[]
+    )
+    return job
+
+
+def test_submit_worker_auto_approves_and_sends_high_score_job() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+    agent = RecordingSubmitAgent()
+
+    counters = SubmitWorker(repo, _settings(), agent).run()
+
+    approval = repo.approvals[job.id]
+    assert approval.status == "APPROVED"
+    assert approval.answers == []
+    assert [(item[0].id, item[2]) for item in agent.calls] == [(job.id, True)]
+    assert counters == {
+        "events": 1, "submitted": 1, "blocked": 0, "unavailable": 0, "errors": 0
+    }
+    assert repo.events[
+        repo.agent_event_id("apply_submit", "review.approved", job.id)
+    ]["status"] == "ACK"
+
+
+def test_submit_worker_does_not_auto_approve_below_threshold() -> None:
+    job = _high_score_job()
+    job.score = 89
+    job.qualification = QualificationResult(
+        score=89, breakdown={}, decision="APPLY", reasons=[]
+    )
+    repo = StubRepo([job], [_trusted()])
+    agent = RecordingSubmitAgent()
+
+    counters = SubmitWorker(repo, _settings(), agent).run()
+
+    assert repo.approvals == {}
+    assert agent.calls == []
+    assert counters == {
+        "events": 0, "submitted": 0, "blocked": 0, "unavailable": 0, "errors": 0
+    }
+
+
+def test_submit_worker_never_overrides_rejected_approval() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+    repo.approvals[job.id] = ApprovalRequest(
+        opportunity_id=job.id, company=job.company, status="REJECTED"
+    )
+    agent = RecordingSubmitAgent()
+
+    counters = SubmitWorker(repo, _settings(), agent).run()
+
+    assert repo.approvals[job.id].status == "REJECTED"
+    assert agent.calls == []
+    assert counters["events"] == 0
+
+
+def test_submit_worker_marks_job_for_human_action_without_failing_event() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+
+    class HumanAgent:
+        def submit(self, *_args, **_kwargs):
+            raise HumanActionRequired(
+                "campo de formulário", "salário desejado não tem evidência no perfil"
+            )
+
+    counters = SubmitWorker(repo, _settings(), HumanAgent()).run()
+
+    event_id = repo.agent_event_id("apply_submit", "review.approved", job.id)
+    assert job.status == JobStatus.REQUIRES_HUMAN_ACTION
+    assert repo.events[event_id]["status"] == "ACK"
+    assert "salário" in repo.events[event_id]["error"]
+    assert counters == {
+        "events": 1, "submitted": 0, "blocked": 1, "unavailable": 0, "errors": 0
+    }
+
+
+def test_submit_worker_marks_job_for_human_action_on_captcha() -> None:
+    job = _high_score_job()
+    repo = StubRepo([job], [_trusted()])
+
+    class BlockedAgent:
+        def submit(self, *_args, **_kwargs):
+            raise BlockedByPlatformError("verificação/CAPTCHA durante a candidatura")
+
+    counters = SubmitWorker(repo, _settings(), BlockedAgent()).run()
+
+    event_id = repo.agent_event_id("apply_submit", "review.approved", job.id)
+    assert job.status == JobStatus.REQUIRES_HUMAN_ACTION
+    assert repo.events[event_id]["status"] == "ACK"
+    assert counters["blocked"] == 1
+
+
+def test_human_action_job_can_resume_applying() -> None:
+    from src.core.state import can_transition
+
+    assert can_transition(JobStatus.REQUIRES_HUMAN_ACTION, JobStatus.APPLYING)
 

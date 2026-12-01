@@ -411,6 +411,11 @@ class LimitsConfig(BaseModel):
 
 class ApprovalConfig(BaseModel):
     before_submit: bool = True
+    # Vagas QUALIFIED com score >= este valor são aprovadas e enviadas sem
+    # clique humano. 0 desliga o autoenvio (volta ao check manual).
+    auto_approve_min_score: int = 90
+    # Categorias que NUNCA são respondidas automaticamente, mesmo acima do
+    # score: seguem exigindo evidência/decisão humana.
     always_human: list[str] = Field(default_factory=list)
 
 

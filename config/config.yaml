@@ -309,6 +309,8 @@ limits:
 
 approval:
   before_submit: true
+  # Score mínimo para aprovar e enviar sem clique humano (0 desliga).
+  auto_approve_min_score: 90
   always_human:
     - legal_terms
     - work_authorization
