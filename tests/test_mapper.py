@@ -2,7 +2,12 @@
 from src.core.config import Settings
 from src.execution.forms.field import FormField
 from src.execution.forms.mapper import resolve_local
-from src.models.domain import AnswerRule, CandidateProfile, PersonalInfo
+from src.models.domain import (
+    AnswerRule,
+    CandidateProfile,
+    Experience,
+    PersonalInfo,
+)
 
 
 def test_email_resolves_from_profile():
@@ -135,16 +140,142 @@ def test_years_threshold_radio_answers_yes_from_profile_years():
 
 def test_years_threshold_radio_respects_strict_limit():
     settings = Settings.load()
-    profile = CandidateProfile(years_experience=7)
+    profile = CandidateProfile(
+        years_experience=7, skills={"backend": ["C#"]}
+    )
     campo = FormField(
         label="No",
         field_type="radio",
         options=["Yes", "No"],
-        nearby_text="Do you have more than 7 years of experience with Python?",
+        nearby_text="Do you have more than 7 years of experience with C#?",
     )
     valor, _origem, precisa_humano, _categoria = resolve_local(campo, profile, settings)
     assert valor == "No"
     assert not precisa_humano
+
+
+def _profile_com_evidencia() -> CandidateProfile:
+    return CandidateProfile(
+        years_experience=7,
+        years_csharp=7,
+        current_title="Backend Software Engineer / Senior Consultant",
+        skills={
+            "backend": [".NET 8", "C#", "RESTful APIs"],
+            "frontend": ["Angular", "React"],
+        },
+        experiences=[
+            Experience(
+                company="Avanade",
+                title="Backend Software Engineer / Senior Consultant",
+                technologies=[".NET", "C#", "Angular"],
+            )
+        ],
+    )
+
+
+def _campo_anos(pergunta: str, field_type: str = "text") -> FormField:
+    return FormField(label=pergunta, field_type=field_type, nearby_text=pergunta)
+
+
+def test_anos_de_blazor_sem_evidencia_exigem_humano():
+    valor, origem, precisa_humano, categoria = resolve_local(
+        _campo_anos("How many years of professional experience do you have with Blazor?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert valor == ""
+    assert precisa_humano
+    assert origem == "politica:experiencia_sem_evidencia"
+    assert categoria == "experience"
+
+
+def test_anos_de_ui_ux_sem_evidencia_exigem_humano():
+    valor, origem, precisa_humano, _ = resolve_local(
+        _campo_anos("How many years of UI/UX flow design experience do you have?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert (valor, precisa_humano) == ("", True)
+    assert origem == "politica:experiencia_sem_evidencia"
+
+
+def test_anos_de_dotnet_usam_anos_de_csharp_do_perfil():
+    valor, origem, precisa_humano, _ = resolve_local(
+        _campo_anos("How many years of experience do you have with .NET?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert valor == "7"
+    assert origem == "profile.years_experience"
+    assert not precisa_humano
+
+
+def test_anos_de_csharp_usam_anos_de_csharp_do_perfil():
+    valor, _, precisa_humano, _ = resolve_local(
+        _campo_anos("Years of professional experience with C#?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert valor == "7"
+    assert not precisa_humano
+
+
+def test_anos_de_api_restful_usam_experiencia_do_perfil():
+    valor, _, precisa_humano, _ = resolve_local(
+        _campo_anos("Years of experience with RESTful APIs?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert valor == "7"
+    assert not precisa_humano
+
+
+def test_anos_genericos_de_ti_usam_anos_do_perfil():
+    valor, origem, precisa_humano, _ = resolve_local(
+        _campo_anos("How many years of IT Professional Experience do you have?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert valor == "7"
+    assert origem == "profile.years_experience"
+    assert not precisa_humano
+
+
+def test_anos_como_frontend_developer_exigem_humano():
+    valor, origem, precisa_humano, _ = resolve_local(
+        _campo_anos("Years of experience as a Frontend Developer?"),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert (valor, precisa_humano) == ("", True)
+    assert origem == "politica:experiencia_sem_evidencia"
+
+
+def test_nivel_de_experiencia_como_frontend_developer_exige_humano():
+    valor, origem, precisa_humano, categoria = resolve_local(
+        _campo_anos(
+            "Level of professional experience as a Frontend Developer?",
+            field_type="radio",
+        ),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert (valor, precisa_humano) == ("", True)
+    assert origem == "politica:nivel_experiencia"
+    assert categoria == "experience"
+
+
+def test_anos_integrando_restful_no_frontend_exigem_humano():
+    valor, origem, precisa_humano, _ = resolve_local(
+        _campo_anos(
+            "Years of professional experience integrating RESTful APIs into "
+            "front-end applications?"
+        ),
+        _profile_com_evidencia(),
+        Settings.load(),
+    )
+    assert (valor, precisa_humano) == ("", True)
+    assert origem == "politica:experiencia_sem_evidencia"
 
 
 def test_recruitcrm_placeholder_labels_use_rendered_context():
@@ -349,5 +480,66 @@ def test_gross_salary_usa_valor_humano_sem_inventar() -> None:
     )
     valor, origem, precisa_humano, _ = resolve_local(campo, profile, settings)
     assert valor == "A combinar"
+    assert origem == "profile.expectations.salary"
+    assert not precisa_humano
+
+
+def test_salario_moeda_local_nao_reaproveita_valor_usd_numerico() -> None:
+    settings = Settings.load()
+    profile = CandidateProfile(
+        expectations={"salary": "3500"},
+        answer_rules=[
+            AnswerRule(
+                match="desired gross salary|gross salary|salary expectation",
+                value="3500",
+            )
+        ],
+    )
+    campo = FormField(
+        label=(
+            "In your LOCAL CURRENCY, what is your desired gross salary "
+            "(Gross salary means before taxes and withholding application)?"
+        ),
+        field_type="text",
+        required=True,
+        nearby_text=(
+            "In your LOCAL CURRENCY, what is your desired gross salary "
+            "(Gross salary means before taxes and withholding application)?"
+        ),
+    )
+    valor, origem, precisa_humano, categoria = resolve_local(campo, profile, settings)
+    assert valor == ""
+    assert precisa_humano
+    assert origem == "politica:salario_moeda_local"
+    assert categoria == "salary_expectation"
+
+
+def test_salario_por_hora_nao_converte_valor_mensal() -> None:
+    settings = Settings.load()
+    profile = CandidateProfile(expectations={"salary": "3500"})
+    campo = FormField(
+        label="Expected hourly rate in US Dollars?",
+        field_type="text",
+        required=True,
+        nearby_text="Expected hourly rate in US Dollars?",
+    )
+    valor, origem, precisa_humano, categoria = resolve_local(campo, profile, settings)
+    assert valor == ""
+    assert precisa_humano
+    assert origem == "politica:salario_por_periodo"
+    assert categoria == "salary_expectation"
+
+
+def test_salario_mensal_usa_valor_do_perfil() -> None:
+    settings = Settings.load()
+    profile = CandidateProfile(expectations={"salary": "3500"})
+    campo = FormField(
+        label="What is you salary expectation? (USD Monthly)",
+        field_type="text",
+        required=True,
+        nearby_text="What is you salary expectation? (USD Monthly)",
+    )
+    valor, origem, precisa_humano, _ = resolve_local(campo, profile, settings)
+    assert valor == "3500"
     assert origem == "profile.expectations.salary"
     assert not precisa_humano

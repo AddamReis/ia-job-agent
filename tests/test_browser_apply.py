@@ -10,7 +10,9 @@ from src.agents.browser_apply import (
     ApplyObservation,
     ApplyRoute,
     BrowserApplyAgent,
+    FillDecision,
     _only_search_fields,
+    _resolve_decision_index,
     _value_from_source,
 )
 from src.core.config import Settings
@@ -2070,6 +2072,36 @@ def test_required_field_state_reports_boolean_without_value() -> None:
         {"id": "first_name", "filled": True, "error": ""},
         {"id": "country", "filled": False, "error": "Select a country"},
     ]
+
+
+def test_decision_index_disambiguates_comboboxes_with_same_label() -> None:
+    fields = [
+        {"index": 3, "label": "Search", "type": "combobox", "nearby_text": "What country are you located in?"},
+        {"index": 7, "label": "Search", "type": "combobox", "nearby_text": "How many years of IT Professional Experience do you have?"},
+    ]
+    pais = FillDecision(
+        index=3,
+        signature="search",
+        selector="",
+        kind="combobox",
+        value="Brazil",
+        source="profile.personal.country",
+        required=True,
+        question="What country are you located in?",
+    )
+    anos = FillDecision(
+        index=3,
+        signature="search",
+        selector="",
+        kind="combobox",
+        value="7",
+        source="profile.years_experience",
+        required=True,
+        question="How many years of IT Professional Experience do you have?",
+    )
+
+    assert _resolve_decision_index(fields, pais, set()) == 3
+    assert _resolve_decision_index(fields, anos, {3}) == 7
 
 
 def test_fill_field_retries_transient_combobox_failure(

@@ -996,9 +996,18 @@ def _choose_combobox(page: Any, target: Any, value: str) -> bool:
     except Exception:
         pass
     try:
-        return _ranking(_combobox_state(target).get("value", "")) is not None
+        if _ranking(_combobox_state(target).get("value", "")) is not None:
+            return True
     except Exception:
-        return False
+        pass
+    # Nenhuma opção casou: limpar o texto digitado para não deixar o campo
+    # com valor inválido (o portal acusa "Invalid option" e reabre o form).
+    try:
+        target.fill("", timeout=3000)
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    return False
 
 
 def fill_field(page: Any, index: int, kind: str, value: str) -> bool:

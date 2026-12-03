@@ -60,6 +60,8 @@ _SENSITIVE = re.compile(
     r"authorized to work|work authorization|right to work|visa sponsorship|"
     r"security clearance|"
     r"sal[aá]rio|salary|csalary|salarial|pretens[aã]o|contrato|legal|compromisso|"
+    r"hourly rate|per hour|day rate|daily rate|annual salary|annual compensation|"
+    r"pay expectation|expected pay|compensation expectation|"
     r"mfa|captcha|senha|password",
     re.IGNORECASE,
 )
@@ -72,6 +74,203 @@ _SALARY_FIELD = re.compile(
     r"compensation expectation",
     re.IGNORECASE,
 )
+
+# O perfil traz um valor mensal (USD 3500). Perguntas por hora/dia/ano exigem
+# conversão, que o agente não faz: sem uma resposta humana específica, o campo
+# vira ação humana em vez de um número inventado.
+_SALARY_PERIOD_FIELD = re.compile(
+    r"hourly|per hour|/\s*hour|an hour|day rate|daily rate|per day|"
+    r"weekly|per week|annual|per year|yearly|"
+    r"por hora|di[aá]ri[ao]|por dia|por ano|anual|semanal|por semana",
+    re.IGNORECASE,
+)
+_SALARY_MONEY_FIELD = re.compile(
+    r"sal[áa]rio|salary|compensation|remunera|pay|rate|d[óo]lar|usd|"
+    r"currency|moeda|r\$|€|eur",
+    re.IGNORECASE,
+)
+# O valor do perfil é USD mensal. Perguntar "na sua moeda local" exige um valor
+# em BRL (ou outra moeda), que não pode ser inferido nem convertido.
+_SALARY_LOCAL_CURRENCY = re.compile(
+    r"local currency|moeda local|na sua moeda|in brl|em reais|"
+    r"\bbrl\b|r\$|\beur\b|€|\bgbp\b|£",
+    re.IGNORECASE,
+)
+_NUMERIC_MONEY = re.compile(r"^[$€£]?\s*\d[\d.,\s]*$")
+
+# Perguntas de anos por tecnologia/atividade específica. O perfil só prova as
+# tecnologias que estão em skills/experiências; sem essa evidência o campo não
+# pode cair no LLM (que já respondeu "7" para Blazor/UI-UX em formulários reais).
+_YEARS_WITH_SUBJECT = re.compile(
+    r"years?\s+of\s+(?:professional\s+|relevant\s+|hands[\s-]?on\s+)?experience\s+"
+    r"(?:do\s+you\s+have|have\s+you\s+had|you\s+have)?\s*"
+    r"(?P<prep>working\s+with|with|in|using|on|as|integrating)\s+"
+    r"(?P<subject>[^?*]+)",
+    re.IGNORECASE,
+)
+# Forma invertida: "years of UI/UX flow design experience".
+_YEARS_SUBJECT_BEFORE = re.compile(
+    r"years?\s+of\s+(?P<subject>[a-z0-9#./+\- ]+?)\s+experience\b",
+    re.IGNORECASE,
+)
+_YEARS_GENERIC = re.compile(
+    r"years?\s+of\s+(?:it\s+|ti\s+|professional\s+|relevant\s+|hands[\s-]?on\s+)*experience\b",
+    re.IGNORECASE,
+)
+_EXPERIENCE_LEVEL_FIELD = re.compile(
+    r"level\s+of\s+(?:professional\s+)?experience\s+(?:as|with|in)\s+",
+    re.IGNORECASE,
+)
+_YEARS_SUBJECT_STOPWORDS = {
+    "a", "an", "the", "of", "in", "into", "with", "working", "professional",
+    "relevant", "hands", "hand", "it", "ti",
+    "experience", "years", "as", "on", "integrating", "applications",
+    "application", "integration", "flow", "developer", "development",
+    "engineer", "engineering", "role", "position", "level", "technologies",
+    "technology", "tools", "using", "use", "your", "you", "have", "do",
+    "how", "many", "what", "end",
+}
+_YEARS_SUBJECT_ALIASES = {
+    "csharp": ("c#", "csharp"),
+    "net": (".net", "dotnet", "asp.net"),
+    "dotnet": (".net", "asp.net"),
+    "asp": ("asp.net",),
+    "rest": ("rest", "restful", "api"),
+    "restful": ("rest", "restful", "api"),
+    "api": ("api", "rest", "restful"),
+    "apis": ("api", "rest", "restful"),
+    "frontend": ("frontend", "react", "angular", "ionic", "capacitor"),
+    "front": ("frontend", "react", "angular", "ionic", "capacitor"),
+    "ui": ("ui", "ux", "design"),
+    "ux": ("ui", "ux", "design"),
+    "blazor": ("blazor",),
+    "sql": ("sql",),
+    "server": ("server", "sql server"),
+}
+
+
+def _experience_evidence_text(profile: CandidateProfile) -> str:
+    """Texto pesquisável com o que o perfil realmente comprova."""
+    partes = list(profile.all_technologies())
+    partes.extend(str(grupo) for grupo in (profile.skills or {}))
+    for exp in profile.experiences:
+        partes.append(exp.title)
+        partes.extend(str(tech) for tech in (exp.technologies or []))
+    partes.extend(cert.name for cert in profile.certifications)
+    partes.append(profile.current_title)
+    texto = " ".join(partes).casefold()
+    return texto.replace("front-end", "frontend").replace("front end", "frontend")
+
+
+def _years_subject_tokens(subject: str) -> list[str]:
+    texto = str(subject or "").casefold()
+    texto = texto.replace("front-end", "frontend").replace("front end", "frontend")
+    texto = texto.replace("ui/ux", "ui ux").replace("c#", " csharp ")
+    texto = re.sub(r"[^a-z0-9.+#]+", " ", texto)
+    tokens: list[str] = []
+    for bruto in texto.split():
+        token = bruto.strip(".")
+        if token in _YEARS_SUBJECT_STOPWORDS:
+            continue
+        if len(token) < 2:
+            continue
+        tokens.append(token)
+    return tokens
+
+
+def _years_experience_evidence(
+    field: FormField, profile: CandidateProfile, pergunta: str
+) -> tuple[str, str, bool, str] | None:
+    """Responde anos/nível só com evidência da tecnologia citada.
+
+    ``None`` significa "não é uma pergunta de anos/nível deste tipo" e deixa o
+    fluxo normal seguir. Uma tupla sempre encerra a resolução local.
+    """
+    if _EXPERIENCE_LEVEL_FIELD.search(pergunta):
+        return ("", "politica:nivel_experiencia", True, "experience")
+
+    alvo = _YEARS_WITH_SUBJECT.search(pergunta)
+    if alvo is not None:
+        subject = str(alvo.group("subject") or "")
+        prep = str(alvo.group("prep") or "").casefold()
+    else:
+        antes = _YEARS_SUBJECT_BEFORE.search(pergunta)
+        subject = str(antes.group("subject") or "") if antes else ""
+        prep = "with"
+        # "years of professional experience" cai no genérico, não é assunto.
+        if subject and not _years_subject_tokens(subject):
+            subject = ""
+    subject = " ".join(subject.split())
+
+    if not subject:
+        if _YEARS_GENERIC.search(pergunta):
+            if _THRESHOLD_QUESTION.search(pergunta):
+                resposta = _years_threshold_answer(field, profile, pergunta)
+                if resposta is not None:
+                    return (resposta[0], resposta[1], False, "general")
+            anos = int(profile.years_experience or 0)
+            if anos <= 0:
+                return ("", "politica:experiencia_sem_evidencia", True, "experience")
+            return (str(anos), "profile.years_experience", False, "general")
+        return None
+    evidencia = _experience_evidence_text(profile)
+    titulos = " ".join(
+        [exp.title for exp in profile.experiences] + [profile.current_title]
+    ).casefold()
+
+    if prep.startswith("as"):
+        # Cargo/role: "Frontend Developer" não está no histórico (o perfil é
+        # backend/fullstack), então exige decisão humana mesmo que o perfil
+        # liste frameworks de front-end como skill.
+        papel = re.sub(r"^(?:a|an|the)\s+", "", subject.casefold()).strip()
+        if not papel or "frontend" in papel or "front end" in papel:
+            return ("", "politica:experiencia_sem_evidencia", True, "experience")
+        if papel in titulos:
+            anos = int(profile.years_experience or 0)
+            if anos > 0:
+                return (str(anos), "profile.years_experience", False, "general")
+        tokens_papel = _years_subject_tokens(papel)
+        if not tokens_papel or not all(
+            any(alias in evidencia for alias in _YEARS_SUBJECT_ALIASES.get(token, (token,)))
+            for token in tokens_papel
+        ):
+            return ("", "politica:experiencia_sem_evidencia", True, "experience")
+        anos = int(profile.years_experience or 0)
+        if anos <= 0:
+            return ("", "politica:experiencia_sem_evidencia", True, "experience")
+        if _THRESHOLD_QUESTION.search(pergunta):
+            resposta = _years_threshold_answer(field, profile, pergunta)
+            if resposta is not None:
+                return (resposta[0], resposta[1], False, "general")
+        return (str(anos), "profile.years_experience", False, "general")
+
+    tokens = _years_subject_tokens(subject)
+    if not tokens:
+        return None
+    for token in tokens:
+        aliases = _YEARS_SUBJECT_ALIASES.get(token, (token,))
+        if not any(alias in evidencia for alias in aliases):
+            return ("", "politica:experiencia_sem_evidencia", True, "experience")
+
+    # Anos integrando REST/API no front-end é uma experiência composta: ter as
+    # duas tecnologias no perfil não prova os anos dessa combinação específica.
+    if any(token in {"rest", "restful", "api", "apis"} for token in tokens) and any(
+        token in {"frontend", "front", "ui", "ux"} for token in tokens
+    ):
+        return ("", "politica:experiencia_sem_evidencia", True, "experience")
+
+    if any(token in {"csharp", "net", "dotnet", "asp"} for token in tokens):
+        anos = int(profile.years_csharp or profile.years_experience or 0)
+    else:
+        anos = int(profile.years_experience or 0)
+    if anos <= 0:
+        return ("", "politica:experiencia_sem_evidencia", True, "experience")
+    if _THRESHOLD_QUESTION.search(pergunta):
+        resposta = _years_threshold_answer(field, profile, pergunta)
+        if resposta is not None:
+            return (resposta[0], resposta[1], False, "general")
+    return (str(anos), "profile.years_experience", False, "general")
+
 
 # Perguntas demográficas não precisam de dado do perfil quando o próprio portal
 # oferece uma opção de não responder: escolher essa opção não divulga nada.
@@ -437,9 +636,37 @@ def _resolve_local_impl(
     pergunta = re.split(r"[?]", rotulo_renderizado, maxsplit=1)[0]
     contexto = f"{signature} {rotulo_renderizado}".lower()
     contexto_anos = f"{signature} {pergunta}"
+
+    # Salário com período ou moeda diferente do valor mensal em USD do perfil:
+    # "3500" não vira hora, dia, ano nem BRL sem uma resposta humana específica.
+    # Respostas textuais como "A combinar" continuam seguras em qualquer moeda.
+    if _SALARY_MONEY_FIELD.search(pergunta) and (
+        _SALARY_PERIOD_FIELD.search(pergunta)
+        or _SALARY_LOCAL_CURRENCY.search(pergunta)
+    ):
+        evidencia_salarial = human_evidence(profile, contexto)
+        if evidencia_salarial and not _NUMERIC_MONEY.fullmatch(evidencia_salarial.strip()):
+            return (evidencia_salarial, "profile.human_evidence", False, "general")
+        valor_perfil = str(
+            profile.expectations.get("salary")
+            or profile.expectations.get("salario")
+            or ""
+        ).strip()
+        if valor_perfil and not _NUMERIC_MONEY.fullmatch(valor_perfil):
+            return (valor_perfil, "profile.expectations.salary", False, "general")
+        origem_salarial = (
+            "politica:salario_moeda_local"
+            if _SALARY_LOCAL_CURRENCY.search(pergunta)
+            else "politica:salario_por_periodo"
+        )
+        return ("", origem_salarial, True, "salary_expectation")
+
     evidencia_humana = human_evidence(profile, contexto)
     if evidencia_humana:
         return (evidencia_humana, "profile.human_evidence", False, "general")
+    evidencia_anos = _years_experience_evidence(field, profile, pergunta)
+    if evidencia_anos is not None:
+        return evidencia_anos
     if (
         _SENSITIVE.search(signature)
         or _SENSITIVE.search(pergunta)

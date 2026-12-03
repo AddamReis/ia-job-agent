@@ -246,6 +246,50 @@ class FillDecision:
     source: str
     required: bool
     category: str = "general"
+    # Pergunta renderizada ao lado do campo. Comboboxes React Select expõem
+    # rótulo genérico ("Search") em todos os campos e, sem isso, várias
+    # respostas eram reindexadas para o mesmo input.
+    question: str = ""
+
+
+def _resolve_decision_index(
+    fields: list[dict[str, Any]], decision: FillDecision, used: set[int]
+) -> int:
+    """Reindexa a decisão após um re-render sem cair no primeiro homônimo.
+
+    Assinaturas são o elo estável, mas vários comboboxes podem compartilhar o
+    mesmo rótulo genérico. Nesse caso a pergunta renderizada desempata e cada
+    índice é usado no máximo uma vez por passo.
+    """
+    candidatos: list[tuple[int, str]] = []
+    for bruto in fields or []:
+        campo = FormField(
+            label=bruto.get("label", ""),
+            field_type=bruto.get("type", "text"),
+            required=bool(bruto.get("required")),
+            options=list(bruto.get("options", [])),
+            autocomplete=bruto.get("autocomplete", ""),
+            identifier=bruto.get("identifier", ""),
+            placeholder=bruto.get("placeholder", ""),
+            nearby_text=bruto.get("nearby_text", ""),
+        )
+        if campo.signature() != decision.signature:
+            continue
+        pergunta = " ".join(str(bruto.get("nearby_text") or "").split())[:200]
+        try:
+            candidatos.append((int(bruto["index"]), pergunta))
+        except (TypeError, ValueError, KeyError):
+            continue
+    if not candidatos:
+        return decision.index
+    if decision.question:
+        for indice, pergunta in candidatos:
+            if pergunta == decision.question and indice not in used:
+                return indice
+    for indice, _pergunta in candidatos:
+        if indice not in used:
+            return indice
+    return candidatos[0][0]
 
 
 @dataclass
@@ -2540,7 +2584,7 @@ class BrowserApplyAgent:
                 learned
                 and learned.get("source")
                 and "location" not in str(learned["source"])
-                and field.field_type not in {"radio", "select", "checkbox"}
+                and field.field_type not in {"radio", "select", "checkbox", "combobox"}
             ):
                 # Valores aprendidos em campos de escolha não são confiáveis:
                 # um padrão antigo guardou a URL do LinkedIn para "como você
@@ -2590,6 +2634,7 @@ class BrowserApplyAgent:
                     source=source,
                     required=field.required,
                     category=category,
+                    question=" ".join(str(raw.get("nearby_text") or "").split())[:200],
                 )
             )
         return decisions
@@ -2945,29 +2990,22 @@ class BrowserApplyAgent:
                     or decision.signature in permitidas
                 ]
                 step.decisions = selecionadas
+                usados: set[int] = set()
                 for decision in selecionadas:
                     # O React Select re-renderiza e troca os índices depois de
                     # cada escolha. Reatribuir o rótulo e casar pela assinatura
                     # evita escrever no campo errado (ou em índice que sumiu).
+                    # Vários comboboxes compartilham o rótulo genérico "Search",
+                    # então a pergunta renderizada desempata o campo correto.
                     indice = decision.index
                     try:
                         atual = snapshot_form(pagina)
-                        for bruto in atual.get("fields", []):
-                            campo = FormField(
-                                label=bruto.get("label", ""),
-                                field_type=bruto.get("type", "text"),
-                                required=bool(bruto.get("required")),
-                                options=list(bruto.get("options", [])),
-                                autocomplete=bruto.get("autocomplete", ""),
-                                identifier=bruto.get("identifier", ""),
-                                placeholder=bruto.get("placeholder", ""),
-                                nearby_text=bruto.get("nearby_text", ""),
-                            )
-                            if campo.signature() == decision.signature:
-                                indice = int(bruto["index"])
-                                break
+                        indice = _resolve_decision_index(
+                            list(atual.get("fields", []) or []), decision, usados
+                        )
                     except Exception:
                         pass
+                    usados.add(indice)
                     if fill_field(pagina, indice, decision.kind, decision.value):
                         preenchidos += 1
                     else:
