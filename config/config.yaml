@@ -306,11 +306,25 @@ limits:
   max_applications_per_day: 10
   max_applications_per_run: 10
   max_hours_per_run: 4
+  # Tentativa de envio órfã (APPLYING sem candidatura registrada, ex. apply
+  # caiu no meio do envio): reenfileira dentro da janela; acima do limite,
+  # escala para REQUIRES_HUMAN_ACTION.
+  orphan_apply_max_retries: 3
+  # Só considera a tentativa órfã após estes minutos sem atualização.
+  orphan_apply_idle_minutes: 10
 
 approval:
   before_submit: true
   # Score mínimo para aprovar e enviar sem clique humano (0 desliga).
-  auto_approve_min_score: 90
+  auto_approve_min_score: 85
+  # Pulos consecutivos do pré-flight (mesmo motivo) antes de escalar a vaga
+  # para REQUIRES_HUMAN_ACTION, em vez de logar o pulo a cada ciclo.
+  auto_approve_skip_escalation: 120
+  # Aceite de termos/privacidade na tela: "standard_auto" autoriza o agente a
+  # aceitar o consentimento padrão de candidatura (LLM valida o escopo; senha,
+  # MFA, visto e cláusulas fora do padrão continuam exigindo humano).
+  # Use "human" para exigir decisão humana em todo termo legal.
+  consent_policy: standard_auto
   always_human:
     - legal_terms
     - work_authorization

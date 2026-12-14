@@ -5,9 +5,9 @@ Cada instancia expoe um endpoint OpenAI-compatible sempre disponivel e
 acorda o vLLM real somente quando ha requisicao. Apos o tempo de inatividade
 configurado, o processo e desligado para liberar memoria unificada.
 
-Instancias previstas:
-  :8011 -> vLLM interno :8111 -> qwen3.8-27b-nvfp4 (Apply/visao), 2h idle
-  :8012 -> vLLM interno :8112 -> qwen3-8b-nvfp4    (runner),       1h idle
+Instancias previstas (configuradas por start_vllm_bridges.sh / primary_model.env):
+  :8011 -> vLLM interno :8111 -> primary (modelo atual definido em primary_model.env)
+  :8012 -> vLLM interno :8112 -> qwen3-8b-nvfp4    (runner), 1h idle
 
 Rotas locais (nao acordam o modelo):
   GET  /healthz, /health         — liveness do bridge
@@ -52,6 +52,9 @@ CONTROL_KEY = os.getenv("BRIDGE_CONTROL_KEY", "")
 MAX_MODEL_LEN = os.getenv("BRIDGE_MAX_MODEL_LEN", "16384")
 MAX_NUM_SEQS = os.getenv("BRIDGE_MAX_NUM_SEQS", "4")
 GPU_MEM_UTIL = os.getenv("BRIDGE_GPU_MEM_UTIL", "0.10")
+REASONING_PARSER = os.getenv("BRIDGE_REASONING_PARSER", "qwen3")
+TOOL_CALL_PARSER = os.getenv("BRIDGE_TOOL_CALL_PARSER", "qwen3_coder")
+KV_CACHE_DTYPE = os.getenv("BRIDGE_KV_CACHE_DTYPE", "")  # ex: fp8
 EXTRA_ARGS = shlex.split(os.getenv("BRIDGE_EXTRA_ARGS", ""))
 WAKE_LOCK = os.getenv("BRIDGE_WAKE_LOCK", "/tmp/dgx_vllm_wake.lock")
 
@@ -81,7 +84,7 @@ def _log(message: str) -> None:
 
 @contextmanager
 def _wake_lock():
-    """Serializa wakes entre bridges para nao carregar 27B e 8B juntos."""
+    """Serializa wakes entre bridges para nao carregar dois modelos juntos."""
     with open(WAKE_LOCK, "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -103,7 +106,7 @@ def _upstream_alive() -> bool:
 def _start_command() -> list[str]:
     # Sem --enforce-eager: em GB10 com memoria unificada isso estourou o
     # contexto CUDA quando o 27B estava ativo (crash de 28/11/2026).
-    return [
+    cmd = [
         PYTHON,
         "-m",
         "vllm.entrypoints.openai.api_server",
@@ -121,15 +124,16 @@ def _start_command() -> list[str]:
         MAX_NUM_SEQS,
         "--gpu-memory-utilization",
         GPU_MEM_UTIL,
-        "--reasoning-parser",
-        "qwen3",
-        "--enable-auto-tool-choice",
-        "--tool-call-parser",
-        "qwen3_coder",
-        "--allowed-local-media-path",
-        "/home/addam",
-        *EXTRA_ARGS,
     ]
+    if KV_CACHE_DTYPE:
+        cmd += ["--kv-cache-dtype", KV_CACHE_DTYPE]
+    if REASONING_PARSER:
+        cmd += ["--reasoning-parser", REASONING_PARSER]
+    cmd += ["--enable-auto-tool-choice"]
+    if TOOL_CALL_PARSER:
+        cmd += ["--tool-call-parser", TOOL_CALL_PARSER]
+    cmd += ["--allowed-local-media-path", "/home/addam", *EXTRA_ARGS]
+    return cmd
 
 
 def _stop_locked(reason: str) -> None:

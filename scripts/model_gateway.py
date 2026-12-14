@@ -33,14 +33,57 @@ PORT = int(os.getenv("GW_PORT", "8000"))
 TIMEOUT = int(os.getenv("GW_TIMEOUT", "900"))
 DEFAULT_TARGET = os.getenv("GW_DEFAULT_TARGET", "runner")
 
+# Fonte única do modelo primary (permite migrar 27B->35B sem caçar refs).
+# Prioridade: variáveis de ambiente > arquivo de estado > defaults seguros.
+PRIMARY_ENV_FILE = os.getenv(
+    "PRIMARY_MODEL_ENV_FILE",
+    "/home/addam/migramovil/state/primary_model.env",
+)
+
+def _load_env_file(path: str) -> dict[str, str]:
+    data: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                data[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return data
+
+_primary_cfg = _load_env_file(PRIMARY_ENV_FILE)
+_primary_model = os.getenv(
+    "GW_PRIMARY_MODEL",
+    _primary_cfg.get("PRIMARY_SERVED_NAME")
+    or _primary_cfg.get("PRIMARY_MODEL_ID")
+    or "qwen4-35b-a3b-nvfp4",
+)
+_primary_port = int(os.getenv(
+    "GW_PRIMARY_PORT",
+    _primary_cfg.get("PRIMARY_BRIDGE_PORT", "8011"),
+))
+_primary_aliases = {
+    a.strip().lower()
+    for a in os.getenv(
+        "GW_PRIMARY_ALIASES",
+        _primary_cfg.get("PRIMARY_ALIASES", ""),
+    ).split(",")
+    if a.strip()
+}
+# Aliases mínimos de compatibilidade (sempre presentes).
+_primary_aliases.update({
+    "primary", "apply", "27b", "vision", "challenge", "answers", "dgx",
+    _primary_model.lower(),
+})
+
 TARGETS = {
     "primary": {
-        "port": int(os.getenv("GW_PRIMARY_PORT", "8011")),
-        "model": os.getenv("GW_PRIMARY_MODEL", "qwen3.8-27b-nvfp4"),
-        "aliases": {
-            "primary", "apply", "27b", "vision", "challenge", "answers",
-            "dgx", "qwen3.8-27b-nvfp4",
-        },
+        "port": _primary_port,
+        "model": _primary_model,
+        "aliases": _primary_aliases,
     },
     "runner": {
         "port": int(os.getenv("GW_RUNNER_PORT", "8012")),

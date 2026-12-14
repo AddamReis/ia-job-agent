@@ -176,7 +176,7 @@ das abas acompanham o texto digitado. A API correspondente é
   (`scripts/model_gateway.py`) resolve aliases lógicos, consulta o estado do
   bridge, acorda o modelo se necessário e só então encaminha a requisição. Atrás dele, os bridges on-demand
   (`scripts/vllm_bridge.py`) carregam o vLLM na primeira chamada e hibernam
-  após 2h (27B `qwen3.8-27b-nvfp4`) ou 1h (8B `qwen3-8b-nvfp4` NVFP4/modelopt).
+  após 2h (35B `qwen4-35b-a3b-nvfp4`) ou 1h (8B `qwen3-8b-nvfp4` NVFP4/modelopt).
   `GET /__gateway/status` mostra o estado dos dois alvos; `POST /__gateway/wake`
   acorda explicitamente. `scripts/start_vllm_bridges.sh` sobe bridges, gateway
   e o forwarder da PWA no IP do Tailscale (`http://dgx-spark:8765`, sem SSH).

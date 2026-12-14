@@ -14,7 +14,7 @@ HEADERS = {"Authorization": "Bearer vllm"}
 
 def call(label, messages, max_tokens, timeout=60, no_think=False):
     payload = {
-        "model": "qwen3.8-27b-nvfp4",
+        "model": "qwen4-35b-a3b-nvfp4",
         "messages": messages,
         "temperature": 0.1,
     }
